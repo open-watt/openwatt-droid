@@ -1,0 +1,30 @@
+name: Android debug APK
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Build debug APK
+        run: sh gradlew :app:assembleDebug
+      - uses: actions/upload-artifact@v7
+        with:
+          name: openwatt-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

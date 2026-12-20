@@ -29,10 +29,11 @@ OpenWatt Droid is an Android application that brings the power of OpenWatt to yo
 
 ### Installation
 
-**Option 1: Install from Release (Coming Soon)**
-- Download the latest APK from [Releases](releases)
-- Enable "Install from Unknown Sources" on your Android device
-- Install the APK
+**Option 1: Download a debug build**
+
+Sign in to GitHub and open the [Android debug APK workflow](https://github.com/open-watt/openwatt-droid/actions/workflows/android.yml).
+Choose a successful run on `master`, download `openwatt-debug` under **Artifacts**, and extract `app-debug.apk` from the ZIP.
+Each runner generates its own debug signing key. Installing a different build may require uninstalling the previous one, which clears app data.
 
 **Option 2: Build from Source**
 
