@@ -28,6 +28,7 @@ import com.openwatt.droid.ui.config.BackpressureChartView
 import com.openwatt.droid.ui.config.FieldState
 import com.openwatt.droid.ui.config.PropertyFieldFactory
 import com.openwatt.droid.ui.config.RateChartView
+import com.openwatt.droid.ui.config.savableValues
 import com.openwatt.droid.viewmodel.ConfigEditorViewModel
 
 class ConfigEditorFragment : Fragment() {
@@ -397,9 +398,7 @@ class ConfigEditorFragment : Fragment() {
         val enums = viewModel.enums.value.orEmpty()
         for (fieldView in fields) {
             val options = enums[fieldView.getTag(R.id.tag_enum_name) as? String] ?: continue
-            val key = (fieldView.tag as? FieldState)?.key
-            val currentValue = if (key != null) getItemValue(key) else null
-            PropertyFieldFactory.populateEnumField(fieldView, options, currentValue)
+            PropertyFieldFactory.populateEnumField(fieldView, options)
         }
     }
 
@@ -513,18 +512,8 @@ class ConfigEditorFragment : Fragment() {
         }
     }
 
-    private fun extractAllValues(): Map<String, Any?> {
-        val values = mutableMapOf<String, Any?>()
-
-        for (fields in fieldViews.values) {
-            for (fieldView in fields) {
-                val state = fieldView.tag as? FieldState ?: continue
-                values[state.key] = state.getValue()
-            }
-        }
-
-        return values
-    }
+    private fun extractAllValues(): Map<String, Any?> =
+        savableValues(fieldViews.values.flatten().mapNotNull { it.tag as? FieldState })
 
     private fun hasUnsavedChanges(): Boolean {
         return fieldViews.values.any { fields ->

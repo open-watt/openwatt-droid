@@ -220,7 +220,7 @@ class ConfigEditorViewModel(application: Application) : AndroidViewModel(applica
                             k != "flags" && k != "_originalName" && v != null &&
                                 (v !is String || v.isNotEmpty())
                         }
-                        .associate { (k, v) -> k to coerceForWire(v) }
+                        .associate { (k, v) -> k to wireValue(typeOf(k), v) }
 
                     client.create(typeName, props).onSuccess {
                         _saveResult.value = SaveResult.Success
@@ -246,7 +246,7 @@ class ConfigEditorViewModel(application: Application) : AndroidViewModel(applica
                             // Field was cleared — reset to default
                             client.resetProperty(handle, key)
                         } else if (strValue.isNotEmpty()) {
-                            client.setProperty(handle, key, coerceForWire(value))
+                            client.setProperty(handle, key, wireValue(typeOf(key), value))
                         }
                     }
 
@@ -260,21 +260,7 @@ class ConfigEditorViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
-    /**
-     * Coerce form-field values into types the sync API expects on the wire.
-     * Strings that parse cleanly as numbers/booleans are converted; everything
-     * else passes through so the backend can handle unit-suffixed strings etc.
-     */
-    private fun coerceForWire(value: Any?): Any? {
-        if (value !is String) return value
-        when (value.lowercase()) {
-            "true" -> return true
-            "false" -> return false
-        }
-        value.toLongOrNull()?.let { return it }
-        value.toDoubleOrNull()?.let { return it }
-        return value
-    }
+    private fun typeOf(key: String): String? = schema?.properties?.get(key)?.primaryType
 
     /**
      * Load enum values asynchronously via the sync socket.
@@ -343,4 +329,21 @@ class ConfigEditorViewModel(application: Application) : AndroidViewModel(applica
         data object Success : SaveResult()
         data class Error(val message: String) : SaveResult()
     }
+}
+
+/**
+ * Coerce a form-field value into the type the sync API expects on the wire.
+ * Strings that parse cleanly as numbers/booleans are converted; everything
+ * else passes through so the backend can handle unit-suffixed strings etc.
+ * An enum member's name stays text even if it looks like a number.
+ */
+internal fun wireValue(type: String?, value: Any?): Any? {
+    if (value !is String || type?.startsWith("enum_") == true) return value
+    when (value.lowercase()) {
+        "true" -> return true
+        "false" -> return false
+    }
+    value.toLongOrNull()?.let { return it }
+    value.toDoubleOrNull()?.let { return it }
+    return value
 }
