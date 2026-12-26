@@ -167,6 +167,8 @@ class ConfigEditorFragment : Fragment() {
             val categoryNames = sorted.keys.toList()
             val categoryEntries = sorted.values.toList()
 
+            // Keep every page. One that is rebuilt loses its unsaved edits.
+            binding.categoryPager.offscreenPageLimit = categoryNames.size
             binding.categoryPager.adapter = object : RecyclerView.Adapter<CategoryViewHolder>() {
                 override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): CategoryViewHolder {
                     return createCategoryPage(parent.context).also {
