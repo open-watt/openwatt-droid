@@ -28,6 +28,7 @@ import com.openwatt.droid.ui.config.BackpressureChartView
 import com.openwatt.droid.ui.config.FieldState
 import com.openwatt.droid.ui.config.PropertyFieldFactory
 import com.openwatt.droid.ui.config.RateChartView
+import com.openwatt.droid.ui.config.savableValues
 import com.openwatt.droid.viewmodel.ConfigEditorViewModel
 
 class ConfigEditorFragment : Fragment() {
@@ -220,6 +221,7 @@ class ConfigEditorFragment : Fragment() {
             fields.add(fv)
         }
         fieldViews[catName] = fields.toMutableList()
+        populateEnums(fields)
         buildTrafficPanel(holder.chartPanel, entries)
     }
 
@@ -391,18 +393,18 @@ class ConfigEditorFragment : Fragment() {
         return FloatArray(bytes.size) { bytes[it] * 8f }
     }
 
+    /** Fill the lists of any enum fields whose members have loaded. */
+    private fun populateEnums(fields: List<View>) {
+        val enums = viewModel.enums.value.orEmpty()
+        for (fieldView in fields) {
+            val options = enums[fieldView.getTag(R.id.tag_enum_name) as? String] ?: continue
+            PropertyFieldFactory.populateEnumField(fieldView, options)
+        }
+    }
+
     private fun observeViewModel() {
-        viewModel.enumLoaded.observe(viewLifecycleOwner) { (enumName, options) ->
-            for (fields in fieldViews.values) {
-                for (fieldView in fields) {
-                    val fieldEnumName = fieldView.getTag(R.id.tag_enum_name) as? String
-                    if (fieldEnumName == enumName) {
-                        val key = (fieldView.tag as? FieldState)?.key
-                        val currentValue = if (key != null) getItemValue(key) else null
-                        PropertyFieldFactory.populateEnumField(fieldView, options, currentValue)
-                    }
-                }
-            }
+        viewModel.enums.observe(viewLifecycleOwner) {
+            fieldViews.values.forEach { populateEnums(it) }
         }
 
         viewModel.refLoaded.observe(viewLifecycleOwner) { (refType, names) ->
@@ -510,18 +512,8 @@ class ConfigEditorFragment : Fragment() {
         }
     }
 
-    private fun extractAllValues(): Map<String, Any?> {
-        val values = mutableMapOf<String, Any?>()
-
-        for (fields in fieldViews.values) {
-            for (fieldView in fields) {
-                val state = fieldView.tag as? FieldState ?: continue
-                values[state.key] = state.getValue()
-            }
-        }
-
-        return values
-    }
+    private fun extractAllValues(): Map<String, Any?> =
+        savableValues(fieldViews.values.flatten().mapNotNull { it.tag as? FieldState })
 
     private fun hasUnsavedChanges(): Boolean {
         return fieldViews.values.any { fields ->
