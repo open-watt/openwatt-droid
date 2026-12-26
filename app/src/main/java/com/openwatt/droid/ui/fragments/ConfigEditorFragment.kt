@@ -18,6 +18,8 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.tabs.TabLayoutMediator
 import com.google.gson.Gson
+import com.google.gson.GsonBuilder
+import com.google.gson.ToNumberPolicy
 import com.openwatt.droid.R
 import com.openwatt.droid.databinding.FragmentConfigEditorBinding
 import com.openwatt.droid.model.CollectionSchema
@@ -29,7 +31,6 @@ import com.openwatt.droid.ui.config.FieldState
 import com.openwatt.droid.ui.config.PropertyFieldFactory
 import com.openwatt.droid.ui.config.RateChartView
 import com.openwatt.droid.ui.config.changedValues
-import com.openwatt.droid.ui.config.savableValues
 import com.openwatt.droid.viewmodel.ConfigEditorViewModel
 
 class ConfigEditorFragment : Fragment() {
@@ -71,7 +72,9 @@ class ConfigEditorFragment : Fragment() {
         collectionName = arguments?.getString(ARG_COLLECTION_NAME)
 
         val schemaJson = arguments?.getString(ARG_SCHEMA_JSON)
-        schema = schemaJson?.let { Gson().fromJson(it, CollectionSchema::class.java) }
+        // Keep a default of 1883 whole. Gson would make it 1883.0.
+        val gson = GsonBuilder().setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE).create()
+        schema = schemaJson?.let { gson.fromJson(it, CollectionSchema::class.java) }
 
         itemHandle = arguments?.getLong(ARG_ITEM_HANDLE, NO_HANDLE)?.takeIf { it != NO_HANDLE }
         itemName = arguments?.getString(ARG_ITEM_NAME)
@@ -216,7 +219,7 @@ class ConfigEditorFragment : Fragment() {
         holder.fieldContainer.removeAllViews()
         val fields = mutableListOf<View>()
         for ((key, prop) in entries) {
-            val value = getItemValue(key)
+            val value = if (isNew) prop.default else getItemValue(key)
             val fv = createFieldWithLoaders(key, prop, value)
             holder.fieldContainer.addView(fv)
             fields.add(fv)
@@ -486,7 +489,7 @@ class ConfigEditorFragment : Fragment() {
     /** Some changes were refused: say why, and leave the form ready to correct. */
     private fun showRefused(messages: Map<String, String>) {
         viewModel.currentItem()?.let { item = it }
-        for (state in fieldStates().filter { it.isDirty() }) {
+        for (state in fieldStates().filter { !isNew && it.isDirty() }) {
             // Keep a refused entry so it can be corrected. Fields that were saved
             // show the server's value, as does a refused reset, left blank.
             if (state.key in messages && state.getValue() != "") continue
@@ -515,7 +518,8 @@ class ConfigEditorFragment : Fragment() {
         fieldViews.values.flatten().mapNotNull { it.tag as? FieldState }
 
     private fun saveItem() {
-        if (isNew) viewModel.create(savableValues(fieldStates())) else viewModel.saveChanges(changedValues(fieldStates()))
+        val changes = changedValues(fieldStates())
+        if (isNew) viewModel.create(changes) else viewModel.saveChanges(changes)
     }
 
     private fun resetForm() {

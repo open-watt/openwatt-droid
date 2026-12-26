@@ -189,16 +189,16 @@ class ConfigEditorViewModel(application: Application) : AndroidViewModel(applica
 
     /**
      * Create an item: send `create{type, props}` over the sync socket; the
-     * matching `bind{seq}` installs the proxy and returns the new CID.
+     * matching `bind{seq}` installs the proxy and returns the new CID. Settings
+     * that are left out get the server's defaults.
      */
     fun create(values: Map<String, Any?>) = launchSave { client ->
         val typeName = schema?.typeName.orEmpty()
         if (typeName.isEmpty()) return@launchSave SaveResult.Error("Schema has no type name")
+        val blank = missingValues(values, schema)
+        if (blank.isNotEmpty()) return@launchSave SaveResult.Refused(blank.associateWith { "can't be blank" })
         val props = values.entries
-            .filter { (k, v) ->
-                k != "flags" && k != "_originalName" && v != null &&
-                    (v !is String || v.isNotEmpty())
-            }
+            .filter { (k, v) -> k != "flags" && k != "_originalName" && v != null }
             .associate { (k, v) -> k to wireValue(typeOf(k), v) }
 
         client.create(typeName, props).fold(
@@ -339,6 +339,16 @@ internal fun wireValue(type: String?, value: Any?): Any? {
     value.toDoubleOrNull()?.let { return it }
     return value
 }
+
+/**
+ * Settings of a new item whose default was cleared, though only text can be blank.
+ * Leaving them out would bring the default back without a word.
+ */
+internal fun missingValues(values: Map<String, Any?>, schema: CollectionSchema?): Set<String> =
+    values.filter { (key, value) ->
+        val prop = schema?.properties?.get(key)
+        value == "" && !(prop?.primaryType == "str" && prop.default is String)
+    }.keys
 
 /**
  * The changes to send, in order. Setting an Ethernet speed or duplex turns

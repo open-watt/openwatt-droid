@@ -33,6 +33,13 @@ class FieldStateTest {
     }
 
     @Test
+    fun `a new item leaves out untouched defaults`() {
+        val port = TextField("port", 1883L)
+        val host = TextField("host", null).apply { text = "broker" }
+        assertEquals(mapOf("host" to "broker"), changedValues(listOf(port, host)))
+    }
+
+    @Test
     fun `clearing a field is a change`() {
         val mtu = TextField("mtu", 1500L).apply { text = "" }
         assertEquals(mapOf("mtu" to ""), changedValues(listOf(mtu)))
@@ -44,10 +51,5 @@ class FieldStateTest {
         assertFalse(mtu.isDirty())
         mtu.text = "1500"
         assertTrue(mtu.isDirty())
-    }
-
-    @Test
-    fun `a new item is created with untouched values too`() {
-        assertEquals(mapOf("mtu" to 1500L), savableValues(listOf(TextField("mtu", 1500L))))
     }
 }

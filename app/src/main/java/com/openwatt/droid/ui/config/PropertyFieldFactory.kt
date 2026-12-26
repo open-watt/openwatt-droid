@@ -50,7 +50,7 @@ object PropertyFieldFactory {
             type.startsWith("#") -> createReferenceField(context, key, type, unwrapped, isReadOnly, refLoader)
             type.startsWith("q_") -> createQuantityField(context, key, type, unwrapped, isReadOnly)
             type.endsWith("[]") -> createArrayField(context, key, type, unwrapped, isReadOnly)
-            else -> createBasicField(context, key, type, unwrapped, isReadOnly, prop.default)
+            else -> createBasicField(context, key, type, unwrapped, isReadOnly)
         }
     }
 
@@ -101,7 +101,6 @@ object PropertyFieldFactory {
         type: String,
         value: Any?,
         isReadOnly: Boolean,
-        default: Any?,
     ): View {
         val wrapper = createFieldWrapper(context, key)
 
@@ -185,7 +184,7 @@ object PropertyFieldFactory {
                 editText.setText(v?.toString() ?: "")
             }
         }
-        state.load(value ?: unwrapQuantity(default))
+        state.load(value)
         wrapper.tag = state
 
         // Track changes for dirty indicator
@@ -685,7 +684,7 @@ object PropertyFieldFactory {
 }
 
 /**
- * Tracks a form field's current value against the one the server last gave.
+ * Tracks a form field's current value against the one the server last gave, or its default.
  */
 abstract class FieldState(val key: String) {
     var originalValue: Any? = null
@@ -714,20 +713,13 @@ abstract class FieldState(val key: String) {
         if (!isDirty() && v != originalValue) load(v)
     }
 
-    /** False while the field holds something the server would not accept. */
-    open fun canSave(): Boolean = true
-
     /** Whether the user has changed the field. */
     fun isDirty(): Boolean = !loading && getValue() != unedited
 }
 
-/** The values a new item may be created with, by property. */
-fun savableValues(states: Iterable<FieldState>): Map<String, Any?> =
-    states.filter { it.canSave() }.associate { it.key to it.getValue() }
-
 /** The values the user has changed, by property. */
 fun changedValues(states: Iterable<FieldState>): Map<String, Any?> =
-    savableValues(states.filter { it.isDirty() })
+    states.filter { it.isDirty() }.associate { it.key to it.getValue() }
 
 /**
  * An enum field. The server reports a value as a number but accepts only the
@@ -754,6 +746,4 @@ class EnumFieldState(
         name = if (text.isEmpty()) "" else members.entries.find { it.value.toString() == text }?.key
         showText(name ?: text)
     }
-
-    override fun canSave(): Boolean = members.isNotEmpty() && name != null
 }
