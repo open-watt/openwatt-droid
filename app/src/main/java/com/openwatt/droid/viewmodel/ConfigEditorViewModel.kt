@@ -13,7 +13,11 @@ import com.openwatt.droid.network.SyncClient
 import com.openwatt.droid.network.SyncClientManager
 import com.openwatt.droid.model.PropertySchema
 import com.openwatt.droid.repository.ServerRepository
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -205,16 +209,24 @@ class ConfigEditorViewModel(application: Application) : AndroidViewModel(applica
 
     /**
      * Send the settings the user changed: a set, or a reset for one that was
-     * cleared. The server echoes each change back via the store, so the UI
-     * stays in sync with no round-trip polling.
+     * cleared. All are sent at once, in order, and each is answered.
      */
     fun saveChanges(changes: Map<String, Any?>) = launchSave { client ->
         val handle = itemHandle ?: return@launchSave SaveResult.Error("No target item")
-        for ((key, value) in writeOrder(changes, schema)) {
-            if (value == "") client.resetProperty(handle, key)
-            else client.setProperty(handle, key, wireValue(typeOf(key), value))
+        val writes = writeOrder(changes, schema)
+        val results = coroutineScope {
+            writes.map { (key, value) ->
+                // Undispatched, so each is sent before the next one starts.
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    if (value == "") client.resetProperty(handle, key)
+                    else client.setProperty(handle, key, wireValue(typeOf(key), value))
+                }
+            }.awaitAll()
         }
-        SaveResult.Success
+        val refused = writes.zip(results).mapNotNull { (write, result) ->
+            result.exceptionOrNull()?.let { write.first to (it.message ?: "refused") }
+        }.toMap()
+        if (refused.isEmpty()) SaveResult.Success else SaveResult.Refused(refused)
     }
 
     private fun launchSave(save: suspend (SyncClient) -> SaveResult) {
@@ -288,13 +300,15 @@ class ConfigEditorViewModel(application: Application) : AndroidViewModel(applica
         val handle = itemHandle ?: return
         val client = syncClient ?: return
 
-        if (comment.isNotEmpty()) {
-            client.setProperty(handle, "comment", comment)
-        } else {
-            client.resetProperty(handle, "comment")
+        viewModelScope.launch {
+            val result = if (comment.isNotEmpty()) client.setProperty(handle, "comment", comment)
+                else client.resetProperty(handle, "comment")
+            _commentResult.value = result.fold(
+                onSuccess = { SaveResult.Success },
+                onFailure = { SaveResult.Error(it.message ?: "refused") },
+            )
+            _commentResult.value = null
         }
-        _commentResult.value = SaveResult.Success
-        _commentResult.value = null
     }
 
     fun clearSaveResult() {
@@ -304,6 +318,8 @@ class ConfigEditorViewModel(application: Application) : AndroidViewModel(applica
     sealed class SaveResult {
         data object Success : SaveResult()
         data class Error(val message: String) : SaveResult()
+        /** Changes the server refused, with its message for each property. */
+        data class Refused(val messages: Map<String, String>) : SaveResult()
     }
 }
 

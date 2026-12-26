@@ -430,11 +430,17 @@ class ConfigEditorFragment : Fragment() {
                     Snackbar.make(binding.root, result.message, Snackbar.LENGTH_LONG).show()
                     viewModel.clearSaveResult()
                 }
+                is ConfigEditorViewModel.SaveResult.Refused -> {
+                    showRefused(result.messages)
+                    viewModel.clearSaveResult()
+                }
                 null -> {}
             }
         }
 
         viewModel.isSaving.observe(viewLifecycleOwner) { isSaving ->
+            // An edit made now would be lost when the form closes or shows the answers.
+            binding.root.locked = isSaving
             binding.btnSave.isEnabled = !isSaving
             binding.btnReset.isEnabled = !isSaving
             binding.progressBar.visibility = if (isSaving) View.VISIBLE else View.GONE
@@ -467,6 +473,7 @@ class ConfigEditorFragment : Fragment() {
 
         viewModel.commentResult.observe(viewLifecycleOwner) { result ->
             if (result is ConfigEditorViewModel.SaveResult.Error) {
+                commentValue = getItemValue("comment")?.toString() ?: ""
                 Snackbar.make(binding.root, "Comment: ${result.message}", Snackbar.LENGTH_LONG).show()
             }
         }
@@ -474,6 +481,25 @@ class ConfigEditorFragment : Fragment() {
         viewModel.rateHistoryVersion.observe(viewLifecycleOwner) {
             if (_binding != null) updateCharts()
         }
+    }
+
+    /** Some changes were refused: say why, and leave the form ready to correct. */
+    private fun showRefused(messages: Map<String, String>) {
+        viewModel.currentItem()?.let { item = it }
+        for (state in fieldStates().filter { it.isDirty() }) {
+            // Keep a refused entry so it can be corrected. Fields that were saved
+            // show the server's value, as does a refused reset, left blank.
+            if (state.key in messages && state.getValue() != "") continue
+            state.load(PropertyFieldFactory.unwrapQuantity(getItemValue(state.key)))
+        }
+
+        AlertDialog.Builder(requireContext())
+            .setTitle("Not saved")
+            .setMessage(messages.entries.joinToString("\n") { (key, text) ->
+                "${PropertyFieldFactory.formatLabel(key)}: $text"
+            })
+            .setPositiveButton("OK", null)
+            .show()
     }
 
     private fun updateFlagIndicators(flagsValue: Int) {
@@ -485,9 +511,11 @@ class ConfigEditorFragment : Fragment() {
         }
     }
 
+    private fun fieldStates(): List<FieldState> =
+        fieldViews.values.flatten().mapNotNull { it.tag as? FieldState }
+
     private fun saveItem() {
-        val states = fieldViews.values.flatten().mapNotNull { it.tag as? FieldState }
-        if (isNew) viewModel.create(savableValues(states)) else viewModel.saveChanges(changedValues(states))
+        if (isNew) viewModel.create(savableValues(fieldStates())) else viewModel.saveChanges(changedValues(fieldStates()))
     }
 
     private fun resetForm() {

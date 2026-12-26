@@ -185,24 +185,26 @@ class SyncClient(private val server: Server) {
         }
     }
 
-    fun setProperty(handle: Long, property: String, value: Any?) {
-        val socket = ws ?: return
-        sendJson(socket, mapOf(
+    /** Set a property. Fails with the server's message if it is refused. */
+    suspend fun setProperty(handle: Long, property: String, value: Any?): Result<Unit> =
+        request(mapOf(
             "kind" to "set",
             "target" to citeHandle(handle),
             "prop" to property,
             "value" to value,
-        ))
-    }
+        )).map { }
 
-    fun resetProperty(handle: Long, property: String) {
-        val socket = ws ?: return
-        sendJson(socket, mapOf(
+    /**
+     * Put a property back to its default. Fails with the server's message if
+     * it is refused. The answer is a `reset`, or a `set` if the property's
+     * value is not a fixed default.
+     */
+    suspend fun resetProperty(handle: Long, property: String): Result<Unit> =
+        request(mapOf(
             "kind" to "reset",
             "target" to citeHandle(handle),
             "prop" to property,
-        ))
-    }
+        )).map { }
 
     /**
      * Ask the server to instantiate an authoritative object of [type] with
@@ -605,6 +607,7 @@ class SyncClient(private val server: Server) {
                 val prop = json.get("prop")?.asString ?: return
                 val value = parseJsonValue(json.get("value"))
                 store.setProperty(handle, prop, value)
+                if (seq != 0) resolveReply(seq, json)
             }
             "reset" -> {
                 val handle = target ?: return
@@ -614,6 +617,7 @@ class SyncClient(private val server: Server) {
                 val hasValue = json.has("value")
                 val value = if (hasValue) parseJsonValue(json.get("value")) else null
                 store.resetProperty(handle, prop, value, hasValue)
+                if (seq != 0) resolveReply(seq, json)
             }
             "state" -> {
                 val handle = target ?: return
