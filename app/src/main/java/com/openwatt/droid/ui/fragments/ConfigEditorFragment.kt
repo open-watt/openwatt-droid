@@ -18,6 +18,8 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.tabs.TabLayoutMediator
 import com.google.gson.Gson
+import com.google.gson.GsonBuilder
+import com.google.gson.ToNumberPolicy
 import com.openwatt.droid.R
 import com.openwatt.droid.databinding.FragmentConfigEditorBinding
 import com.openwatt.droid.model.CollectionSchema
@@ -28,6 +30,7 @@ import com.openwatt.droid.ui.config.BackpressureChartView
 import com.openwatt.droid.ui.config.FieldState
 import com.openwatt.droid.ui.config.PropertyFieldFactory
 import com.openwatt.droid.ui.config.RateChartView
+import com.openwatt.droid.ui.config.changedValues
 import com.openwatt.droid.viewmodel.ConfigEditorViewModel
 
 class ConfigEditorFragment : Fragment() {
@@ -69,7 +72,9 @@ class ConfigEditorFragment : Fragment() {
         collectionName = arguments?.getString(ARG_COLLECTION_NAME)
 
         val schemaJson = arguments?.getString(ARG_SCHEMA_JSON)
-        schema = schemaJson?.let { Gson().fromJson(it, CollectionSchema::class.java) }
+        // Keep a default of 1883 whole. Gson would make it 1883.0.
+        val gson = GsonBuilder().setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE).create()
+        schema = schemaJson?.let { gson.fromJson(it, CollectionSchema::class.java) }
 
         itemHandle = arguments?.getLong(ARG_ITEM_HANDLE, NO_HANDLE)?.takeIf { it != NO_HANDLE }
         itemName = arguments?.getString(ARG_ITEM_NAME)
@@ -214,12 +219,13 @@ class ConfigEditorFragment : Fragment() {
         holder.fieldContainer.removeAllViews()
         val fields = mutableListOf<View>()
         for ((key, prop) in entries) {
-            val value = getItemValue(key)
+            val value = if (isNew) prop.default else getItemValue(key)
             val fv = createFieldWithLoaders(key, prop, value)
             holder.fieldContainer.addView(fv)
             fields.add(fv)
         }
         fieldViews[catName] = fields.toMutableList()
+        populateEnums(fields)
         buildTrafficPanel(holder.chartPanel, entries)
     }
 
@@ -391,18 +397,18 @@ class ConfigEditorFragment : Fragment() {
         return FloatArray(bytes.size) { bytes[it] * 8f }
     }
 
+    /** Fill the lists of any enum fields whose members have loaded. */
+    private fun populateEnums(fields: List<View>) {
+        val enums = viewModel.enums.value.orEmpty()
+        for (fieldView in fields) {
+            val options = enums[fieldView.getTag(R.id.tag_enum_name) as? String] ?: continue
+            PropertyFieldFactory.populateEnumField(fieldView, options)
+        }
+    }
+
     private fun observeViewModel() {
-        viewModel.enumLoaded.observe(viewLifecycleOwner) { (enumName, options) ->
-            for (fields in fieldViews.values) {
-                for (fieldView in fields) {
-                    val fieldEnumName = fieldView.getTag(R.id.tag_enum_name) as? String
-                    if (fieldEnumName == enumName) {
-                        val key = (fieldView.tag as? FieldState)?.key
-                        val currentValue = if (key != null) getItemValue(key) else null
-                        PropertyFieldFactory.populateEnumField(fieldView, options, currentValue)
-                    }
-                }
-            }
+        viewModel.enums.observe(viewLifecycleOwner) {
+            fieldViews.values.forEach { populateEnums(it) }
         }
 
         viewModel.refLoaded.observe(viewLifecycleOwner) { (refType, names) ->
@@ -427,11 +433,17 @@ class ConfigEditorFragment : Fragment() {
                     Snackbar.make(binding.root, result.message, Snackbar.LENGTH_LONG).show()
                     viewModel.clearSaveResult()
                 }
+                is ConfigEditorViewModel.SaveResult.Refused -> {
+                    showRefused(result.messages)
+                    viewModel.clearSaveResult()
+                }
                 null -> {}
             }
         }
 
         viewModel.isSaving.observe(viewLifecycleOwner) { isSaving ->
+            // An edit made now would be lost when the form closes or shows the answers.
+            binding.root.locked = isSaving
             binding.btnSave.isEnabled = !isSaving
             binding.btnReset.isEnabled = !isSaving
             binding.progressBar.visibility = if (isSaving) View.VISIBLE else View.GONE
@@ -450,20 +462,12 @@ class ConfigEditorFragment : Fragment() {
             for (fields in fieldViews.values) {
                 for (fieldView in fields) {
                     val state = fieldView.tag as? FieldState ?: continue
-                    if (state.isDirty()) continue
                     // Don't disturb a field the user is actively editing —
                     // setText on a focused EditText resets the cursor and
                     // churns the IME's InputConnection (session-id-mismatch
                     // spam, red spell-check underline flicker).
                     if (fieldView.hasFocus() || fieldView.findFocus() != null) continue
-                    val key = state.key
-                    val newValue = getItemValue(key)
-                    val unwrapped = PropertyFieldFactory.unwrapQuantity(newValue)
-                    // Skip no-op writes: setText with an identical string
-                    // still fires TextWatchers and nukes the cursor.
-                    if (state.getValue() == unwrapped) continue
-                    state.setValue(unwrapped)
-                    state.originalValue = unwrapped
+                    PropertyFieldFactory.updateValue(fieldView, getItemValue(state.key))
                 }
             }
             val newFlags = (updatedItem.properties["flags"] as? Number)?.toInt() ?: 0
@@ -472,6 +476,7 @@ class ConfigEditorFragment : Fragment() {
 
         viewModel.commentResult.observe(viewLifecycleOwner) { result ->
             if (result is ConfigEditorViewModel.SaveResult.Error) {
+                commentValue = getItemValue("comment")?.toString() ?: ""
                 Snackbar.make(binding.root, "Comment: ${result.message}", Snackbar.LENGTH_LONG).show()
             }
         }
@@ -479,6 +484,25 @@ class ConfigEditorFragment : Fragment() {
         viewModel.rateHistoryVersion.observe(viewLifecycleOwner) {
             if (_binding != null) updateCharts()
         }
+    }
+
+    /** Some changes were refused: say why, and leave the form ready to correct. */
+    private fun showRefused(messages: Map<String, String>) {
+        viewModel.currentItem()?.let { item = it }
+        for (state in fieldStates().filter { !isNew && it.isDirty() }) {
+            // Keep a refused entry so it can be corrected. Fields that were saved
+            // show the server's value, as does a refused reset, left blank.
+            if (state.key in messages && state.getValue() != "") continue
+            state.load(getItemValue(state.key))
+        }
+
+        AlertDialog.Builder(requireContext())
+            .setTitle("Not saved")
+            .setMessage(messages.entries.joinToString("\n") { (key, text) ->
+                "${PropertyFieldFactory.formatLabel(key)}: $text"
+            })
+            .setPositiveButton("OK", null)
+            .show()
     }
 
     private fun updateFlagIndicators(flagsValue: Int) {
@@ -490,37 +514,22 @@ class ConfigEditorFragment : Fragment() {
         }
     }
 
-    private fun saveItem() {
-        val values = extractAllValues()
+    private fun fieldStates(): List<FieldState> =
+        fieldViews.values.flatten().mapNotNull { it.tag as? FieldState }
 
-        viewModel.save(
-            isNew = isNew,
-            values = values,
-            originalItem = item,
-        )
+    private fun saveItem() {
+        val changes = changedValues(fieldStates())
+        if (isNew) viewModel.create(changes) else viewModel.saveChanges(changes)
     }
 
     private fun resetForm() {
         for (fields in fieldViews.values) {
             for (fieldView in fields) {
                 val state = fieldView.tag as? FieldState ?: continue
-                state.setValue(state.originalValue)
+                state.load(state.originalValue)
                 PropertyFieldFactory.updateDirtyIndicator(fieldView)
             }
         }
-    }
-
-    private fun extractAllValues(): Map<String, Any?> {
-        val values = mutableMapOf<String, Any?>()
-
-        for (fields in fieldViews.values) {
-            for (fieldView in fields) {
-                val state = fieldView.tag as? FieldState ?: continue
-                values[state.key] = state.getValue()
-            }
-        }
-
-        return values
     }
 
     private fun hasUnsavedChanges(): Boolean {

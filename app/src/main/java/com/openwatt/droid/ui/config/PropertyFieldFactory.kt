@@ -40,17 +40,14 @@ object PropertyFieldFactory {
         val type = prop.primaryType
         val isReadOnly = prop.isReadOnly
 
-        // Unwrap backend quantity objects {q, u}
-        val unwrapped = unwrapQuantity(value)
-
         return when {
-            type == "bool" -> createBoolField(context, key, unwrapped, isReadOnly)
-            type == "enum_ObjectFlags" -> createBitfieldField(context, key, unwrapped, isReadOnly)
-            type.startsWith("enum_") -> createEnumField(context, key, type, unwrapped, isReadOnly, enumLoader)
-            type.startsWith("#") -> createReferenceField(context, key, type, unwrapped, isReadOnly, refLoader)
-            type.startsWith("q_") -> createQuantityField(context, key, type, unwrapped, isReadOnly)
-            type.endsWith("[]") -> createArrayField(context, key, type, unwrapped, isReadOnly)
-            else -> createBasicField(context, key, type, unwrapped, isReadOnly, prop.default)
+            type == "bool" -> createBoolField(context, key, value, isReadOnly)
+            type == "enum_ObjectFlags" -> createBitfieldField(context, key, value, isReadOnly)
+            type.startsWith("enum_") -> createEnumField(context, key, type, value, isReadOnly, enumLoader)
+            type.startsWith("#") -> createReferenceField(context, key, type, value, isReadOnly, refLoader)
+            type.startsWith("q_") -> createQuantityField(context, key, type, value, isReadOnly)
+            type.endsWith("[]") -> createArrayField(context, key, type, value, isReadOnly)
+            else -> createBasicField(context, key, type, value, isReadOnly)
         }
     }
 
@@ -74,14 +71,7 @@ object PropertyFieldFactory {
      * Update a field's displayed value (for live backend updates on non-dirty fields).
      */
     fun updateValue(fieldView: View, newValue: Any?) {
-        val state = fieldView.tag as? FieldState ?: return
-        if (!state.isDirty()) {
-            state.setValue(unwrapQuantity(newValue))
-            state.originalValue = unwrapQuantity(newValue)
-        } else {
-            // Update original for dirty comparison, but keep user's edit
-            state.originalValue = unwrapQuantity(newValue)
-        }
+        (fieldView.tag as? FieldState)?.refresh(newValue)
     }
 
     /**
@@ -108,7 +98,6 @@ object PropertyFieldFactory {
         type: String,
         value: Any?,
         isReadOnly: Boolean,
-        default: Any?,
     ): View {
         val wrapper = createFieldWrapper(context, key)
 
@@ -151,6 +140,10 @@ object PropertyFieldFactory {
                     inputType = InputType.TYPE_CLASS_TEXT
                     hint = "00:11:22:33:44:55:66:77"
                 }
+                "Duration" -> {
+                    inputType = InputType.TYPE_CLASS_TEXT
+                    hint = "1h30min, 5s, 300ms"
+                }
                 "dt" -> {
                     inputType = InputType.TYPE_CLASS_DATETIME
                 }
@@ -172,15 +165,12 @@ object PropertyFieldFactory {
                     inputType = InputType.TYPE_CLASS_TEXT
                 }
             }
-
-            val displayValue = value ?: unwrapQuantity(default) ?: ""
-            setText(displayValue.toString())
         }
 
         inputLayout.addView(editText)
         wrapper.addView(inputLayout)
 
-        val state = object : FieldState(key, value) {
+        val state = object : FieldState(key) {
             override fun getValue(): Any? {
                 val text = editText.text?.toString() ?: ""
                 if (text.isEmpty()) return ""
@@ -191,10 +181,13 @@ object PropertyFieldFactory {
                 }
             }
 
-            override fun setValue(v: Any?) {
+            override fun show(v: Any?) {
                 editText.setText(v?.toString() ?: "")
             }
+
+            override fun fromServer(v: Any?): Any? = if (type == "Duration") durationText(v) else super.fromServer(v)
         }
+        state.load(value)
         wrapper.tag = state
 
         // Track changes for dirty indicator
@@ -219,7 +212,6 @@ object PropertyFieldFactory {
 
         val switch = SwitchMaterial(context).apply {
             text = formatLabel(key)
-            isChecked = value == true || value?.toString() == "true"
             isEnabled = !isReadOnly
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -229,12 +221,13 @@ object PropertyFieldFactory {
 
         wrapper.addView(switch)
 
-        val state = object : FieldState(key, value == true || value?.toString() == "true") {
+        val state = object : FieldState(key) {
             override fun getValue(): Any = switch.isChecked
-            override fun setValue(v: Any?) {
+            override fun show(v: Any?) {
                 switch.isChecked = v == true || v?.toString() == "true"
             }
         }
+        state.load(value)
         wrapper.tag = state
 
         switch.setOnCheckedChangeListener { _, _ -> updateDirtyIndicator(wrapper) }
@@ -277,7 +270,6 @@ object PropertyFieldFactory {
             isEnabled = !isReadOnly
             inputType = InputType.TYPE_NULL // non-editable; pick from list only
             keyListener = null              // disables software keyboard entirely
-            setText(value?.toString() ?: "")
             tag = "enum_input" // marker for population
         }
 
@@ -285,24 +277,19 @@ object PropertyFieldFactory {
         wrapper.addView(inputLayout)
 
         // Store enum mapping for value extraction
-        val enumMap = mutableMapOf<String, Any>() // displayName -> value
+        val enumMap = mutableMapOf<String, Any>() // member name -> value
         wrapper.setTag(R.id.tag_enum_map, enumMap)
         wrapper.setTag(R.id.tag_enum_name, enumName)
 
-        val state = object : FieldState(key, value) {
-            override fun getValue(): Any? {
-                val text = autoComplete.text?.toString() ?: ""
-                // Try to map display name back to numeric value
-                return enumMap[text] ?: text.toLongOrNull() ?: text
-            }
-
-            override fun setValue(v: Any?) {
-                // Try to find display name for this value
-                val displayName = enumMap.entries.find { it.value.toString() == v?.toString() }?.key
-                autoComplete.setText(displayName ?: v?.toString() ?: "", false)
-            }
+        val state = EnumFieldState(key, enumMap) { text ->
+            // Rewriting the same text would close an open list.
+            if (autoComplete.text?.toString() != text) autoComplete.setText(text, false)
         }
+        state.load(value)
         wrapper.tag = state
+        autoComplete.setOnItemClickListener { parent, _, position, _ ->
+            state.pick(parent.getItemAtPosition(position).toString())
+        }
 
         // Request async enum loading
         enumLoader?.invoke(enumName)
@@ -344,7 +331,6 @@ object PropertyFieldFactory {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             )
             isEnabled = !isReadOnly
-            setText(value?.toString() ?: "")
             threshold = 1
             tag = "ref_input"
         }
@@ -354,12 +340,13 @@ object PropertyFieldFactory {
 
         wrapper.setTag(R.id.tag_ref_type, refType)
 
-        val state = object : FieldState(key, value) {
+        val state = object : FieldState(key) {
             override fun getValue(): Any? = autoComplete.text?.toString() ?: ""
-            override fun setValue(v: Any?) {
+            override fun show(v: Any?) {
                 autoComplete.setText(v?.toString() ?: "", false)
             }
         }
+        state.load(value)
         wrapper.tag = state
 
         autoComplete.addTextChangedListener(object : android.text.TextWatcher {
@@ -403,22 +390,22 @@ object PropertyFieldFactory {
                 InputType.TYPE_NUMBER_FLAG_DECIMAL or
                 InputType.TYPE_NUMBER_FLAG_SIGNED
             isEnabled = !isReadOnly
-            setText(value?.toString() ?: "")
         }
 
         inputLayout.addView(editText)
         wrapper.addView(inputLayout)
 
-        val state = object : FieldState(key, value) {
+        val state = object : FieldState(key) {
             override fun getValue(): Any? {
                 val text = editText.text?.toString() ?: ""
                 return if (text.isEmpty()) "" else text.toDoubleOrNull() ?: text
             }
 
-            override fun setValue(v: Any?) {
+            override fun show(v: Any?) {
                 editText.setText(v?.toString() ?: "")
             }
         }
+        state.load(value)
         wrapper.tag = state
 
         editText.addTextChangedListener(object : android.text.TextWatcher {
@@ -438,7 +425,6 @@ object PropertyFieldFactory {
         value: Any?,
         isReadOnly: Boolean,
     ): View {
-        val numValue = (value as? Number)?.toInt() ?: 0
         val wrapper = createFieldWrapper(context, key)
 
         val buttonsLayout = LinearLayout(context).apply {
@@ -455,7 +441,6 @@ object PropertyFieldFactory {
             val btn = MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
                 text = flag.letter.toString()
                 isCheckable = true
-                isChecked = numValue and (1 shl flag.bit) != 0
                 isEnabled = !isReadOnly
                 minWidth = 0
                 minimumWidth = 0
@@ -473,7 +458,7 @@ object PropertyFieldFactory {
 
         wrapper.addView(buttonsLayout)
 
-        val state = object : FieldState(key, numValue) {
+        val state = object : FieldState(key) {
             override fun getValue(): Any {
                 var result = 0
                 for ((i, btn) in buttons.withIndex()) {
@@ -484,13 +469,14 @@ object PropertyFieldFactory {
                 return result
             }
 
-            override fun setValue(v: Any?) {
+            override fun show(v: Any?) {
                 val num = (v as? Number)?.toInt() ?: 0
                 for ((i, btn) in buttons.withIndex()) {
                     btn.isChecked = num and (1 shl OBJECT_FLAGS[i].bit) != 0
                 }
             }
         }
+        state.load(value)
         wrapper.tag = state
 
         for (btn in buttons) {
@@ -508,7 +494,6 @@ object PropertyFieldFactory {
         isReadOnly: Boolean,
     ): View {
         val baseType = type.removeSuffix("[]")
-        val values = (value as? List<*>) ?: emptyList<Any>()
         val wrapper = createFieldWrapper(context, key)
 
         val itemsContainer = LinearLayout(context).apply {
@@ -577,10 +562,6 @@ object PropertyFieldFactory {
             itemsContainer.addView(row)
         }
 
-        for (v in values) {
-            addArrayItem(v)
-        }
-
         wrapper.addView(itemsContainer)
 
         if (!isReadOnly) {
@@ -598,7 +579,7 @@ object PropertyFieldFactory {
             wrapper.addView(addBtn)
         }
 
-        val state = object : FieldState(key, values) {
+        val state = object : FieldState(key) {
             override fun getValue(): Any {
                 return itemFields.mapNotNull { field ->
                     val text = field.text?.toString() ?: ""
@@ -611,11 +592,13 @@ object PropertyFieldFactory {
                 }
             }
 
-            override fun setValue(v: Any?) {
-                // Array fields are complex; full rebuild would be needed
-                // For now, just track dirty state
+            override fun show(v: Any?) {
+                itemFields.clear()
+                itemsContainer.removeAllViews()
+                (v as? List<*>)?.forEach { addArrayItem(it) }
             }
         }
+        state.load(value)
         wrapper.tag = state
 
         return wrapper
@@ -675,9 +658,12 @@ object PropertyFieldFactory {
     /**
      * Populate an enum dropdown after async loading.
      */
-    fun populateEnumField(fieldView: View, options: Map<String, Any>, currentValue: Any?) {
+    fun populateEnumField(fieldView: View, options: Map<String, Any>) {
         val autoComplete = fieldView.findViewWithTag<AutoCompleteTextView>("enum_input") ?: return
         val enumMap = fieldView.getTag(R.id.tag_enum_map) as? MutableMap<String, Any> ?: return
+        val state = fieldView.tag as? FieldState ?: return
+        // The members can arrive again after the user has picked one.
+        val picked = state.isDirty()
 
         enumMap.clear()
         enumMap.putAll(options)
@@ -686,11 +672,7 @@ object PropertyFieldFactory {
         val adapter = ArrayAdapter(fieldView.context, android.R.layout.simple_dropdown_item_1line, displayNames)
         autoComplete.setAdapter(adapter)
 
-        // Set current display name
-        val currentDisplay = options.entries.find { it.value.toString() == currentValue?.toString() }?.key
-        if (currentDisplay != null) {
-            autoComplete.setText(currentDisplay, false)
-        }
+        if (!picked) state.load(state.originalValue)
     }
 
     /**
@@ -705,27 +687,70 @@ object PropertyFieldFactory {
 }
 
 /**
- * Tracks original and current value for a form field.
+ * Tracks a form field's current value against the one the server last gave, or its default.
  */
-abstract class FieldState(
-    val key: String,
-    var originalValue: Any?,
-) {
-    abstract fun getValue(): Any?
-    abstract fun setValue(v: Any?)
+abstract class FieldState(val key: String) {
+    var originalValue: Any? = null
+        private set
 
-    fun isDirty(): Boolean {
-        val current = getValue()
-        return normalizeForComparison(current) != normalizeForComparison(originalValue)
+    /** What [getValue] returned for [originalValue]. The form may write a value
+     *  differently from the server, and that alone is not an edit. */
+    private var unedited: Any? = null
+    private var loading = false
+
+    abstract fun getValue(): Any?
+    protected abstract fun show(v: Any?)
+
+    /** A value from the server, as [show] takes it. */
+    protected open fun fromServer(v: Any?): Any? = PropertyFieldFactory.unwrapQuantity(v)
+
+    /** Show a value from the server, dropping any edit. */
+    fun load(v: Any?) {
+        val value = fromServer(v)
+        originalValue = value
+        loading = true
+        show(value)
+        loading = false
+        unedited = getValue()
     }
 
-    private fun normalizeForComparison(value: Any?): String {
-        if (value == null) return ""
-        // Normalize numbers: 42.0 (Double) and 42 (Long) should both produce "42"
-        if (value is Number) {
-            val d = value.toDouble()
-            return if (d == d.toLong().toDouble()) d.toLong().toString() else d.toString()
-        }
-        return value.toString()
+    /** Follow a live update, unless the user has edited the field. */
+    fun refresh(v: Any?) {
+        // Showing a value that has not changed would still move the cursor.
+        if (!isDirty() && fromServer(v) != originalValue) load(v)
+    }
+
+    /** Whether the user has changed the field. */
+    fun isDirty(): Boolean = !loading && getValue() != unedited
+}
+
+/** The values the user has changed, by property. */
+fun changedValues(states: Iterable<FieldState>): Map<String, Any?> =
+    states.filter { it.isDirty() }.associate { it.key to it.getValue() }
+
+/**
+ * An enum field. The server reports a value as a number but accepts only the
+ * member's name. [members] is empty until the enum has loaded. Until then, or
+ * if no member has the value, the number is only shown: it may look like the
+ * name of another member.
+ */
+class EnumFieldState(
+    key: String,
+    private val members: Map<String, Any>,
+    private val showText: (String) -> Unit,
+) : FieldState(key) {
+    /** The chosen member, empty if there is no value, or null if it has no name. */
+    private var name: String? = null
+
+    fun pick(member: String) {
+        name = member
+    }
+
+    override fun getValue(): Any? = name
+
+    override fun show(v: Any?) {
+        val text = v?.toString().orEmpty()
+        name = if (text.isEmpty()) "" else members.entries.find { it.value.toString() == text }?.key
+        showText(name ?: text)
     }
 }
