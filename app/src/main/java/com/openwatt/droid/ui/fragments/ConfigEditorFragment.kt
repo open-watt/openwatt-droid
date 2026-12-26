@@ -28,6 +28,7 @@ import com.openwatt.droid.ui.config.BackpressureChartView
 import com.openwatt.droid.ui.config.FieldState
 import com.openwatt.droid.ui.config.PropertyFieldFactory
 import com.openwatt.droid.ui.config.RateChartView
+import com.openwatt.droid.ui.config.changedValues
 import com.openwatt.droid.ui.config.savableValues
 import com.openwatt.droid.viewmodel.ConfigEditorViewModel
 
@@ -452,20 +453,12 @@ class ConfigEditorFragment : Fragment() {
             for (fields in fieldViews.values) {
                 for (fieldView in fields) {
                     val state = fieldView.tag as? FieldState ?: continue
-                    if (state.isDirty()) continue
                     // Don't disturb a field the user is actively editing —
                     // setText on a focused EditText resets the cursor and
                     // churns the IME's InputConnection (session-id-mismatch
                     // spam, red spell-check underline flicker).
                     if (fieldView.hasFocus() || fieldView.findFocus() != null) continue
-                    val key = state.key
-                    val newValue = getItemValue(key)
-                    val unwrapped = PropertyFieldFactory.unwrapQuantity(newValue)
-                    // Skip no-op writes: setText with an identical string
-                    // still fires TextWatchers and nukes the cursor.
-                    if (state.getValue() == unwrapped) continue
-                    state.setValue(unwrapped)
-                    state.originalValue = unwrapped
+                    PropertyFieldFactory.updateValue(fieldView, getItemValue(state.key))
                 }
             }
             val newFlags = (updatedItem.properties["flags"] as? Number)?.toInt() ?: 0
@@ -493,27 +486,19 @@ class ConfigEditorFragment : Fragment() {
     }
 
     private fun saveItem() {
-        val values = extractAllValues()
-
-        viewModel.save(
-            isNew = isNew,
-            values = values,
-            originalItem = item,
-        )
+        val states = fieldViews.values.flatten().mapNotNull { it.tag as? FieldState }
+        if (isNew) viewModel.create(savableValues(states)) else viewModel.saveChanges(changedValues(states))
     }
 
     private fun resetForm() {
         for (fields in fieldViews.values) {
             for (fieldView in fields) {
                 val state = fieldView.tag as? FieldState ?: continue
-                state.setValue(state.originalValue)
+                state.load(state.originalValue)
                 PropertyFieldFactory.updateDirtyIndicator(fieldView)
             }
         }
     }
-
-    private fun extractAllValues(): Map<String, Any?> =
-        savableValues(fieldViews.values.flatten().mapNotNull { it.tag as? FieldState })
 
     private fun hasUnsavedChanges(): Boolean {
         return fieldViews.values.any { fields ->

@@ -184,74 +184,50 @@ class ConfigEditorViewModel(application: Application) : AndroidViewModel(applica
     }
 
     /**
-     * Save an item.
-     *
-     * For new items: send `create{type, props}` over the sync socket; the
+     * Create an item: send `create{type, props}` over the sync socket; the
      * matching `bind{seq}` installs the proxy and returns the new CID.
-     *
-     * For existing items: iterate dirty fields and send set / reset over the
-     * sync socket. The server echoes each change back via the store, so the
-     * UI stays in sync with no round-trip polling.
      */
-    fun save(
-        isNew: Boolean,
-        values: Map<String, Any?>,
-        originalItem: SyncItem?,
-    ) {
+    fun create(values: Map<String, Any?>) = launchSave { client ->
+        val typeName = schema?.typeName.orEmpty()
+        if (typeName.isEmpty()) return@launchSave SaveResult.Error("Schema has no type name")
+        val props = values.entries
+            .filter { (k, v) ->
+                k != "flags" && k != "_originalName" && v != null &&
+                    (v !is String || v.isNotEmpty())
+            }
+            .associate { (k, v) -> k to wireValue(typeOf(k), v) }
+
+        client.create(typeName, props).fold(
+            onSuccess = { SaveResult.Success },
+            onFailure = { SaveResult.Error(it.message ?: "Failed to add item") },
+        )
+    }
+
+    /**
+     * Send the settings the user changed: a set, or a reset for one that was
+     * cleared. The server echoes each change back via the store, so the UI
+     * stays in sync with no round-trip polling.
+     */
+    fun saveChanges(changes: Map<String, Any?>) = launchSave { client ->
+        val handle = itemHandle ?: return@launchSave SaveResult.Error("No target item")
+        for ((key, value) in writeOrder(changes, schema)) {
+            if (value == "") client.resetProperty(handle, key)
+            else client.setProperty(handle, key, wireValue(typeOf(key), value))
+        }
+        SaveResult.Success
+    }
+
+    private fun launchSave(save: suspend (SyncClient) -> SaveResult) {
         val client = syncClient
         if (client == null) {
             _saveResult.value = SaveResult.Error("No sync client")
             return
         }
-
         viewModelScope.launch {
             _isSaving.value = true
             _saveResult.value = null
-
             try {
-                if (isNew) {
-                    val typeName = schema?.typeName.orEmpty()
-                    if (typeName.isEmpty()) {
-                        _saveResult.value = SaveResult.Error("Schema has no type name")
-                        return@launch
-                    }
-                    val props = values.entries
-                        .filter { (k, v) ->
-                            k != "flags" && k != "_originalName" && v != null &&
-                                (v !is String || v.isNotEmpty())
-                        }
-                        .associate { (k, v) -> k to wireValue(typeOf(k), v) }
-
-                    client.create(typeName, props).onSuccess {
-                        _saveResult.value = SaveResult.Success
-                    }.onFailure { e ->
-                        _saveResult.value = SaveResult.Error(e.message ?: "Failed to add item")
-                    }
-                } else {
-                    val handle = itemHandle
-                    if (handle == null) {
-                        _saveResult.value = SaveResult.Error("No target item")
-                        return@launch
-                    }
-
-                    for ((key, value) in values) {
-                        if (key == "flags") continue // read-only
-
-                        val strValue = value?.toString() ?: ""
-                        val originalValue = originalItem?.properties?.get(key)
-
-                        if (strValue.isEmpty() && originalValue != null &&
-                            originalValue.toString().isNotEmpty()
-                        ) {
-                            // Field was cleared — reset to default
-                            client.resetProperty(handle, key)
-                        } else if (strValue.isNotEmpty()) {
-                            client.setProperty(handle, key, wireValue(typeOf(key), value))
-                        }
-                    }
-
-                    _saveResult.value = SaveResult.Success
-                }
+                _saveResult.value = save(client)
             } catch (e: Exception) {
                 _saveResult.value = SaveResult.Error(e.message ?: "Save failed")
             } finally {
@@ -347,3 +323,12 @@ internal fun wireValue(type: String?, value: Any?): Any? {
     value.toDoubleOrNull()?.let { return it }
     return value
 }
+
+/**
+ * The changes to send, in order. Setting an Ethernet speed or duplex turns
+ * negotiation off, so auto-negotiate goes last to have the final say.
+ */
+internal fun writeOrder(changes: Map<String, Any?>, schema: CollectionSchema?): List<Pair<String, Any?>> =
+    changes.toList()
+        .filter { (key, _) -> key != "flags" && schema?.properties?.get(key)?.isReadOnly != true }
+        .sortedBy { (key, _) -> key == "auto-negotiate" }
