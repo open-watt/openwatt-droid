@@ -220,6 +220,7 @@ class ConfigEditorFragment : Fragment() {
             fields.add(fv)
         }
         fieldViews[catName] = fields.toMutableList()
+        populateEnums(fields)
         buildTrafficPanel(holder.chartPanel, entries)
     }
 
@@ -391,18 +392,20 @@ class ConfigEditorFragment : Fragment() {
         return FloatArray(bytes.size) { bytes[it] * 8f }
     }
 
+    /** Fill the lists of any enum fields whose members have loaded. */
+    private fun populateEnums(fields: List<View>) {
+        val enums = viewModel.enums.value.orEmpty()
+        for (fieldView in fields) {
+            val options = enums[fieldView.getTag(R.id.tag_enum_name) as? String] ?: continue
+            val key = (fieldView.tag as? FieldState)?.key
+            val currentValue = if (key != null) getItemValue(key) else null
+            PropertyFieldFactory.populateEnumField(fieldView, options, currentValue)
+        }
+    }
+
     private fun observeViewModel() {
-        viewModel.enumLoaded.observe(viewLifecycleOwner) { (enumName, options) ->
-            for (fields in fieldViews.values) {
-                for (fieldView in fields) {
-                    val fieldEnumName = fieldView.getTag(R.id.tag_enum_name) as? String
-                    if (fieldEnumName == enumName) {
-                        val key = (fieldView.tag as? FieldState)?.key
-                        val currentValue = if (key != null) getItemValue(key) else null
-                        PropertyFieldFactory.populateEnumField(fieldView, options, currentValue)
-                    }
-                }
-            }
+        viewModel.enums.observe(viewLifecycleOwner) {
+            fieldViews.values.forEach { populateEnums(it) }
         }
 
         viewModel.refLoaded.observe(viewLifecycleOwner) { (refType, names) ->

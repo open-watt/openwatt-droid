@@ -678,6 +678,8 @@ object PropertyFieldFactory {
     fun populateEnumField(fieldView: View, options: Map<String, Any>, currentValue: Any?) {
         val autoComplete = fieldView.findViewWithTag<AutoCompleteTextView>("enum_input") ?: return
         val enumMap = fieldView.getTag(R.id.tag_enum_map) as? MutableMap<String, Any> ?: return
+        // The members can arrive again after the user has picked one.
+        val picked = isDirty(fieldView)
 
         enumMap.clear()
         enumMap.putAll(options)
@@ -688,7 +690,7 @@ object PropertyFieldFactory {
 
         // Set current display name
         val currentDisplay = options.entries.find { it.value.toString() == currentValue?.toString() }?.key
-        if (currentDisplay != null) {
+        if (currentDisplay != null && !picked) {
             autoComplete.setText(currentDisplay, false)
         }
     }

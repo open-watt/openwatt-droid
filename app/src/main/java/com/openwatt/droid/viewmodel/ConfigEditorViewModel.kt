@@ -27,11 +27,9 @@ class ConfigEditorViewModel(application: Application) : AndroidViewModel(applica
     private val _isSaving = MutableLiveData(false)
     val isSaving: LiveData<Boolean> = _isSaving
 
-    /** Cache of enum values: enumName -> {displayName -> value} */
-    private val enumCache = mutableMapOf<String, Map<String, Any>>()
-
-    private val _enumLoaded = MutableLiveData<Pair<String, Map<String, Any>>>()
-    val enumLoaded: LiveData<Pair<String, Map<String, Any>>> = _enumLoaded
+    /** Every enum loaded so far: enumName -> {displayName -> value} */
+    private val _enums = MutableLiveData<Map<String, Map<String, Any>>>(emptyMap())
+    val enums: LiveData<Map<String, Map<String, Any>>> = _enums
 
     private val _refLoaded = MutableLiveData<Pair<String, List<String>>>()
     val refLoaded: LiveData<Pair<String, List<String>>> = _refLoaded
@@ -282,18 +280,14 @@ class ConfigEditorViewModel(application: Application) : AndroidViewModel(applica
      * Load enum values asynchronously via the sync socket.
      */
     fun loadEnum(enumName: String) {
-        enumCache[enumName]?.let {
-            _enumLoaded.value = enumName to it
-            return
-        }
+        if (_enums.value.orEmpty().containsKey(enumName)) return
 
         val client = syncClient ?: return
 
         viewModelScope.launch {
             try {
                 client.getEnum(enumName).onSuccess { options ->
-                    enumCache[enumName] = options
-                    _enumLoaded.value = enumName to options
+                    _enums.value = _enums.value.orEmpty() + (enumName to options)
                 }
             } catch (_: Exception) {
                 // Silently fail — field will show raw value
