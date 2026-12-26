@@ -493,7 +493,7 @@ class ConfigEditorFragment : Fragment() {
             // Keep a refused entry so it can be corrected. Fields that were saved
             // show the server's value, as does a refused reset, left blank.
             if (state.key in messages && state.getValue() != "") continue
-            state.load(PropertyFieldFactory.unwrapQuantity(getItemValue(state.key)))
+            state.load(getItemValue(state.key))
         }
 
         AlertDialog.Builder(requireContext())

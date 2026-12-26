@@ -40,17 +40,14 @@ object PropertyFieldFactory {
         val type = prop.primaryType
         val isReadOnly = prop.isReadOnly
 
-        // Unwrap backend quantity objects {q, u}
-        val unwrapped = unwrapQuantity(value)
-
         return when {
-            type == "bool" -> createBoolField(context, key, unwrapped, isReadOnly)
-            type == "enum_ObjectFlags" -> createBitfieldField(context, key, unwrapped, isReadOnly)
-            type.startsWith("enum_") -> createEnumField(context, key, type, unwrapped, isReadOnly, enumLoader)
-            type.startsWith("#") -> createReferenceField(context, key, type, unwrapped, isReadOnly, refLoader)
-            type.startsWith("q_") -> createQuantityField(context, key, type, unwrapped, isReadOnly)
-            type.endsWith("[]") -> createArrayField(context, key, type, unwrapped, isReadOnly)
-            else -> createBasicField(context, key, type, unwrapped, isReadOnly)
+            type == "bool" -> createBoolField(context, key, value, isReadOnly)
+            type == "enum_ObjectFlags" -> createBitfieldField(context, key, value, isReadOnly)
+            type.startsWith("enum_") -> createEnumField(context, key, type, value, isReadOnly, enumLoader)
+            type.startsWith("#") -> createReferenceField(context, key, type, value, isReadOnly, refLoader)
+            type.startsWith("q_") -> createQuantityField(context, key, type, value, isReadOnly)
+            type.endsWith("[]") -> createArrayField(context, key, type, value, isReadOnly)
+            else -> createBasicField(context, key, type, value, isReadOnly)
         }
     }
 
@@ -74,7 +71,7 @@ object PropertyFieldFactory {
      * Update a field's displayed value (for live backend updates on non-dirty fields).
      */
     fun updateValue(fieldView: View, newValue: Any?) {
-        (fieldView.tag as? FieldState)?.refresh(unwrapQuantity(newValue))
+        (fieldView.tag as? FieldState)?.refresh(newValue)
     }
 
     /**
@@ -143,6 +140,10 @@ object PropertyFieldFactory {
                     inputType = InputType.TYPE_CLASS_TEXT
                     hint = "00:11:22:33:44:55:66:77"
                 }
+                "Duration" -> {
+                    inputType = InputType.TYPE_CLASS_TEXT
+                    hint = "1h30min, 5s, 300ms"
+                }
                 "dt" -> {
                     inputType = InputType.TYPE_CLASS_DATETIME
                 }
@@ -183,6 +184,8 @@ object PropertyFieldFactory {
             override fun show(v: Any?) {
                 editText.setText(v?.toString() ?: "")
             }
+
+            override fun fromServer(v: Any?): Any? = if (type == "Duration") durationText(v) else super.fromServer(v)
         }
         state.load(value)
         wrapper.tag = state
@@ -698,11 +701,15 @@ abstract class FieldState(val key: String) {
     abstract fun getValue(): Any?
     protected abstract fun show(v: Any?)
 
+    /** A value from the server, as [show] takes it. */
+    protected open fun fromServer(v: Any?): Any? = PropertyFieldFactory.unwrapQuantity(v)
+
     /** Show a value from the server, dropping any edit. */
     fun load(v: Any?) {
-        originalValue = v
+        val value = fromServer(v)
+        originalValue = value
         loading = true
-        show(v)
+        show(value)
         loading = false
         unedited = getValue()
     }
@@ -710,7 +717,7 @@ abstract class FieldState(val key: String) {
     /** Follow a live update, unless the user has edited the field. */
     fun refresh(v: Any?) {
         // Showing a value that has not changed would still move the cursor.
-        if (!isDirty() && v != originalValue) load(v)
+        if (!isDirty() && fromServer(v) != originalValue) load(v)
     }
 
     /** Whether the user has changed the field. */
