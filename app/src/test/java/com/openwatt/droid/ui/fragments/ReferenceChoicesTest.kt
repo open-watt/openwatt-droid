@@ -4,6 +4,7 @@ import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.widget.AutoCompleteTextView
+import android.widget.Button
 import android.widget.EditText
 import android.widget.ListPopupWindow
 import androidx.appcompat.app.AppCompatActivity
@@ -16,6 +17,7 @@ import com.openwatt.droid.R
 import com.openwatt.droid.model.CollectionSchema
 import com.openwatt.droid.model.PropertySchema
 import com.openwatt.droid.model.Server
+import com.openwatt.droid.model.SyncItem
 import com.openwatt.droid.network.SyncClientManager
 import com.openwatt.droid.repository.ServerRepository
 import com.openwatt.droid.ui.config.FieldState
@@ -43,6 +45,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 /**
  * Drives the real editor against a stand-in node that knows two collections:
  * every interface at `/interface`, and address pools nested at `/protocol/ip/pool`.
+ * It also holds one widget, `w0`, whose `ports` are `ether1` then `bridge1`.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -59,7 +62,10 @@ class ReferenceChoicesTest {
     private val schemas = mapOf(
         collection("interface", "/interface"),
         collection("ip-pool", "/protocol/ip/pool"),
-        collection("widget", "/apps/widget", "uplink" to prop("#iface"), "pool" to prop("#ip-pool")),
+        collection(
+            "widget", "/apps/widget",
+            "uplink" to prop("#iface"), "pool" to prop("#ip-pool"), "ports" to prop("#iface[]"),
+        ),
     )
 
     private val node = MockWebServer()
@@ -86,6 +92,21 @@ class ReferenceChoicesTest {
                 "create" -> {
                     reply["kind"] = "error"
                     reply["text"] = "the stand-in node creates nothing"
+                }
+                "sub" -> {
+                    if (frame.get("pattern")?.asString != "=widget:w0") return
+                    reply.remove("seq")
+                    reply["kind"] = "bind"
+                    reply["target"] = W0
+                    reply["type"] = "widget"
+                    reply["props"] = mapOf("name" to "w0", "flags" to 0, "ports" to listOf("ether1", "bridge1"))
+                }
+                "set" -> {
+                    // The app cites the node's handle plus one; the node answers with its own.
+                    reply["kind"] = "set"
+                    reply["target"] = frame.get("target").asLong - 1
+                    reply["prop"] = frame.get("prop").asString
+                    reply["value"] = frame.get("value")
                 }
                 else -> return
             }
@@ -157,10 +178,10 @@ class ReferenceChoicesTest {
         listOf(v) + if (v is ViewGroup) (0 until v.childCount).flatMap { all(v.getChildAt(it)) } else emptyList()
 
     /** The editor for a new widget, opened the way the config list opens it. */
-    private inner class Editor {
+    private inner class Editor(item: SyncItem? = null) {
         private val activity = Robolectric.buildActivity(AppCompatActivity::class.java)
             .also { it.get().setTheme(R.style.Theme_OpenWattDroid) }.setup().get()
-        private val fragment = ConfigEditorFragment.newInstance(server.id, "widget", schemas.getValue("widget"), null)
+        private val fragment = ConfigEditorFragment.newInstance(server.id, "widget", schemas.getValue("widget"), item)
 
         init {
             val container = FragmentContainerView(activity).apply { id = View.generateViewId() }
@@ -170,21 +191,39 @@ class ReferenceChoicesTest {
         }
 
         private fun field(key: String) = all(fragment.requireView()).first { (it.tag as? FieldState)?.key == key }
-        private fun box(key: String) = all(field(key)).filterIsInstance<AutoCompleteTextView>().first()
+        private fun box(key: String) = rows(key).first()
 
-        fun choices(key: String): List<String> =
-            box(key).adapter?.let { a -> (0 until a.count).map { a.getItem(it).toString() } }.orEmpty()
+        /** The boxes of a field: one for a reference, one per item for a list. */
+        fun rows(key: String) = all(field(key)).filterIsInstance<AutoCompleteTextView>()
+
+        fun choices(key: String): List<String> = choices(box(key))
+
+        fun choices(box: AutoCompleteTextView): List<String> =
+            box.adapter?.let { a -> (0 until a.count).map { a.getItem(it).toString() } }.orEmpty()
+
+        private fun buttons(key: String, text: String) =
+            all(field(key)).filterIsInstance<Button>().filter { it.text.toString() == text }
+
+        fun add(key: String): AutoCompleteTextView {
+            buttons(key, "+ Add").single().performClick()
+            return rows(key).last()
+        }
+
+        fun remove(key: String, row: Int) {
+            buttons(key, "×")[row].performClick()
+        }
 
         fun type(key: String, text: String) = all(field(key)).filterIsInstance<EditText>().first().setText(text)
 
         /** Open the list under the box and tap one of its rows. */
-        fun pick(key: String, name: String) {
-            val box = box(key)
+        fun pick(key: String, name: String) = pick(box(key), name)
+
+        fun pick(box: AutoCompleteTextView, name: String) {
             box.showDropDown()
             pump(200)
             val popup = AutoCompleteTextView::class.java.getDeclaredField("mPopup")
                 .apply { isAccessible = true }.get(box) as ListPopupWindow
-            assertTrue("the list did not take the tap", popup.performItemClick(choices(key).indexOf(name)))
+            assertTrue("the list did not take the tap", popup.performItemClick(choices(box).indexOf(name)))
             pump(200)
         }
 
@@ -196,6 +235,23 @@ class ReferenceChoicesTest {
     }
 
     private fun kind(frame: JsonObject) = frame.get("kind")?.takeIf { !it.isJsonNull }?.asString
+
+    /** The settings the app wrote, as the node received them. */
+    private fun writes() = socketFrames.filter { kind(it) == "set" }.map { it.get("prop").asString to it.get("value").toString() }
+
+    /** The editor for `w0`, once the node has handed it over and the boxes have their choices. */
+    private fun editW0(): Editor {
+        val client = SyncClientManager.get(server)
+        client.setSchemas(schemas)
+        pumpUntil("the sync socket") { client.connected.value == true }
+        client.subscribe("=widget:w0")
+        pumpUntil("w0") { client.store.items.value?.containsKey(W0) == true }
+        val editor = Editor(client.store.items.value!!.getValue(W0))
+        pumpUntil("choices") {
+            editor.choices("pool").isNotEmpty() && editor.rows("ports").let { rows -> rows.size == 2 && rows.all { editor.choices(it).isNotEmpty() } }
+        }
+        return editor
+    }
 
     private fun socketCommands() = socketFrames.filter { kind(it) == "cmd" }.map { it.get("text").asString }
 
@@ -247,5 +303,75 @@ class ReferenceChoicesTest {
 
         editor.pick("uplink", "ether1")
         assertEquals("ether1", editor.value("uplink"))
+    }
+
+    @Test
+    fun `a list of references is edited one row at a time`() {
+        val editor = editW0()
+        assertEquals(listOf("ether1", "bridge1"), editor.rows("ports").map { it.text.toString() })
+        editor.rows("ports").forEach { assertEquals(listOf("bridge1", "ether1"), editor.choices(it)) }
+
+        editor.remove("ports", 0)
+        val typed = editor.add("ports")
+        assertEquals(listOf("bridge1", "ether1"), editor.choices(typed))
+        typed.setText("vlan7")
+        editor.pick(editor.add("ports"), "ether1")
+        assertEquals(listOf("bridge1", "vlan7", "ether1"), editor.value("ports"))
+
+        editor.save()
+        pumpUntil("the write") { writes().isNotEmpty() }
+        pump()
+        assertEquals(listOf("ports" to """["bridge1","vlan7","ether1"]"""), writes())
+    }
+
+    @Test
+    fun `an emptied list is sent as an empty list`() {
+        val editor = editW0()
+        editor.remove("ports", 0)
+        editor.remove("ports", 0)
+        assertEquals(emptyList<String>(), editor.value("ports"))
+
+        editor.save()
+        pumpUntil("the write") { writes().isNotEmpty() }
+        pump()
+        assertEquals(listOf("ports" to "[]"), writes())
+    }
+
+    @Test
+    fun `an untouched list is not sent`() {
+        val editor = editW0()
+        editor.pick("pool", "lan")
+
+        editor.save()
+        pumpUntil("the write") { writes().isNotEmpty() }
+        pump()
+        assertEquals(listOf("pool" to "\"lan\""), writes())
+    }
+
+    @Test
+    fun `a new item is created with the list that was built`() {
+        val client = SyncClientManager.get(server)
+        client.setSchemas(schemas)
+        pumpUntil("the sync socket") { client.connected.value == true }
+
+        val editor = Editor()
+        assertEquals(emptyList<AutoCompleteTextView>(), editor.rows("ports"))
+        val row = editor.add("ports")
+        pumpUntil("choices") { editor.choices(row).isNotEmpty() }
+        editor.pick(row, "ether1")
+        editor.type("name", "w1")
+
+        editor.save()
+        pumpUntil("the create request") { socketFrames.any { kind(it) == "create" } }
+        val props = socketFrames.first { kind(it) == "create" }.getAsJsonObject("props")
+        assertEquals(
+            mapOf("name" to "\"w1\"", "ports" to """["ether1"]"""),
+            props.entrySet().associate { it.key to it.value.toString() },
+        )
+    }
+
+    private companion object {
+        /** The node's handle for `w0`. */
+        const val W0 = 56L
     }
 }

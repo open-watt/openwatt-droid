@@ -6,6 +6,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.AutoCompleteTextView
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
@@ -44,9 +45,9 @@ object PropertyFieldFactory {
             type == "bool" -> createBoolField(context, key, value, isReadOnly)
             type == "enum_ObjectFlags" -> createBitfieldField(context, key, value, isReadOnly)
             type.startsWith("enum_") -> createEnumField(context, key, type, value, isReadOnly, enumLoader)
-            type.startsWith("#") -> createReferenceField(context, key, type, value, isReadOnly, refLoader)
             type.startsWith("q_") -> createQuantityField(context, key, type, value, isReadOnly)
-            type.endsWith("[]") -> createArrayField(context, key, type, value, isReadOnly)
+            type.endsWith("[]") -> createArrayField(context, key, type, value, isReadOnly, refLoader)
+            type.startsWith("#") -> createReferenceField(context, key, type, value, isReadOnly, refLoader)
             else -> createBasicField(context, key, type, value, isReadOnly)
         }
     }
@@ -492,8 +493,10 @@ object PropertyFieldFactory {
         type: String,
         value: Any?,
         isReadOnly: Boolean,
+        refLoader: ((String) -> Unit)?,
     ): View {
         val baseType = type.removeSuffix("[]")
+        val isReference = baseType.startsWith("#")
         val wrapper = createFieldWrapper(context, key)
 
         val itemsContainer = LinearLayout(context).apply {
@@ -506,7 +509,7 @@ object PropertyFieldFactory {
         }
 
         // Track text fields for value extraction
-        val itemFields = mutableListOf<TextInputEditText>()
+        val itemFields = mutableListOf<EditText>()
 
         fun addArrayItem(v: Any?) {
             val row = LinearLayout(context).apply {
@@ -518,24 +521,39 @@ object PropertyFieldFactory {
                 ).apply { bottomMargin = 4 }
             }
 
-            val inputLayout = TextInputLayout(context).apply {
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
-            }
-
-            val editText = TextInputEditText(context).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                )
-                inputType = when (baseType) {
-                    "int", "uint", "byte" -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
-                    "num" -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-                    else -> InputType.TYPE_CLASS_TEXT
+            // A reference row is the same combobox as a single reference.
+            val inputLayout = if (isReference) {
+                TextInputLayout(context, null, com.google.android.material.R.attr.textInputStyle).apply {
+                    endIconMode = TextInputLayout.END_ICON_DROPDOWN_MENU
                 }
-                isEnabled = !isReadOnly
-                setText(v?.toString() ?: "")
+            } else {
+                TextInputLayout(context)
             }
+            inputLayout.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            inputLayout.boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+
+            val editText: EditText = if (isReference) {
+                MaterialAutoCompleteTextView(context).apply {
+                    threshold = 1
+                    tag = "ref_input"
+                    setText(v?.toString() ?: "", false)
+                    setAdapter(choicesAdapter(context, wrapper.getTag(R.id.tag_ref_choices) as? List<*>))
+                }
+            } else {
+                TextInputEditText(context).apply {
+                    inputType = when (baseType) {
+                        "int", "uint", "byte" -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
+                        "num" -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+                        else -> InputType.TYPE_CLASS_TEXT
+                    }
+                    setText(v?.toString() ?: "")
+                }
+            }
+            editText.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+            editText.isEnabled = !isReadOnly
             itemFields.add(editText)
 
             inputLayout.addView(editText)
@@ -600,6 +618,12 @@ object PropertyFieldFactory {
         }
         state.load(value)
         wrapper.tag = state
+
+        if (isReference) {
+            val refType = type.removePrefix("#")
+            wrapper.setTag(R.id.tag_ref_type, refType)
+            refLoader?.invoke(refType)
+        }
 
         return wrapper
     }
@@ -679,11 +703,20 @@ object PropertyFieldFactory {
      * Populate a reference field's suggestions after async loading.
      */
     fun populateReferenceField(fieldView: View, suggestions: List<String>) {
-        val autoComplete = fieldView.findViewWithTag<AutoCompleteTextView>("ref_input") ?: return
         val sorted = suggestions.sortedWith(String.CASE_INSENSITIVE_ORDER)
-        val adapter = ArrayAdapter(fieldView.context, android.R.layout.simple_dropdown_item_1line, sorted)
-        autoComplete.setAdapter(adapter)
+        // A list of references keeps the choices for rows added later.
+        fieldView.setTag(R.id.tag_ref_choices, sorted)
+        referenceInputs(fieldView).forEach { it.setAdapter(choicesAdapter(fieldView.context, sorted)) }
     }
+
+    private fun referenceInputs(view: View): List<AutoCompleteTextView> = when {
+        view is AutoCompleteTextView -> if (view.tag == "ref_input") listOf(view) else emptyList()
+        view is ViewGroup -> (0 until view.childCount).flatMap { referenceInputs(view.getChildAt(it)) }
+        else -> emptyList()
+    }
+
+    private fun choicesAdapter(context: Context, choices: List<*>?) =
+        ArrayAdapter(context, android.R.layout.simple_dropdown_item_1line, choices.orEmpty().map { it.toString() })
 }
 
 /**

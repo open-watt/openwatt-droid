@@ -4,4 +4,5 @@
     <item name="tag_enum_map" type="id" />
     <item name="tag_enum_name" type="id" />
     <item name="tag_ref_type" type="id" />
+    <item name="tag_ref_choices" type="id" />
 </resources>
