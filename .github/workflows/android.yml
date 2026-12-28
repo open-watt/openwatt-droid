@@ -21,6 +21,32 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: gradle
+      - uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-android-all-${{ hashFiles('app/build.gradle') }}
+      - name: Run unit tests
+        run: sh gradlew --console=plain :app:testDebugUnitTest
+      - name: Count unit tests
+        if: always()
+        run: |
+          python3 - <<'EOF'
+          import glob, sys, xml.etree.ElementTree as ET
+          total = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
+          for path in sorted(glob.glob("app/build/test-results/testDebugUnitTest/*.xml")):
+              suite = ET.parse(path).getroot()
+              print(suite.get("name"), suite.get("tests"))
+              for key in total:
+                  total[key] += int(suite.get(key, 0))
+          print("unit tests:", total)
+          sys.exit(0 if total["tests"] else 1)
+          EOF
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: unit-test-results
+          path: app/build/test-results/testDebugUnitTest
+          if-no-files-found: error
       - name: Build debug APK
         run: sh gradlew :app:assembleDebug
       - uses: actions/upload-artifact@v7
