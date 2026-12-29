@@ -21,10 +21,6 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: gradle
-      - uses: actions/cache@v6
-        with:
-          path: ~/.m2/repository/org/robolectric
-          key: robolectric-android-all-${{ hashFiles('app/build.gradle') }}
       - name: Run unit tests
         run: sh gradlew --console=plain :app:testDebugUnitTest
       - name: Count unit tests
