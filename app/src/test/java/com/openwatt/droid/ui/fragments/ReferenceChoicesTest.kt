@@ -33,6 +33,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -232,9 +233,12 @@ class ReferenceChoicesTest {
 
         fun value(key: String) = (field(key).tag as FieldState).getValue()
 
+        private fun label(key: String) = all(field(key)).filterIsInstance<TextView>().first { it.tag == "field_label" }
+
         /** Whether the field's label has the colour of an edited field. */
-        fun marked(key: String) = all(field(key)).filterIsInstance<TextView>().first { it.tag == "field_label" }
-            .currentTextColor == ContextCompat.getColor(activity, R.color.purple_500)
+        fun marked(key: String) = label(key).currentTextColor == ContextCompat.getColor(activity, R.color.purple_500)
+
+        fun labelColors(key: String) = label(key).textColors
 
         fun save() {
             fragment.requireView().findViewById<View>(R.id.btn_save).performClick()
@@ -334,32 +338,45 @@ class ReferenceChoicesTest {
     @Test
     fun `the label of a list follows each edit and its undoing`() {
         val editor = editW0()
+        val unedited = editor.labelColors("ports")
         assertFalse(editor.marked("ports"))
 
         val first = editor.rows("ports")[0]
         first.setText("vlan7")
         assertTrue("typing", editor.marked("ports"))
         first.setText("ether1")
-        assertFalse("typing the old name back", editor.marked("ports"))
+        assertSame("typing the old name back", unedited, editor.labelColors("ports"))
 
         val second = editor.rows("ports")[1]
         editor.pick(second, "ether1")
         assertTrue("picking", editor.marked("ports"))
         editor.pick(second, "bridge1")
-        assertFalse("picking the old name back", editor.marked("ports"))
+        assertSame("picking the old name back", unedited, editor.labelColors("ports"))
 
         val blank = editor.add("ports")
-        assertFalse("a blank row", editor.marked("ports"))
+        assertSame("a blank row", unedited, editor.labelColors("ports"))
         blank.setText("vlan7")
         assertTrue("filling the blank row", editor.marked("ports"))
         blank.setText("")
-        assertFalse("emptying it again", editor.marked("ports"))
+        assertSame("emptying it again", unedited, editor.labelColors("ports"))
 
         blank.setText("vlan7")
         editor.save()
         pumpUntil("the write") { writes().isNotEmpty() }
         pump()
         assertEquals(listOf("ports" to """["ether1","bridge1","vlan7"]"""), writes())
+    }
+
+    @Test
+    fun `the label of a text field follows an edit and its undoing`() {
+        val editor = editW0()
+        val unedited = editor.labelColors("name")
+        assertFalse(editor.marked("name"))
+
+        editor.type("name", "w9")
+        assertTrue("typing", editor.marked("name"))
+        editor.type("name", "w0")
+        assertSame("typing the old name back", unedited, editor.labelColors("name"))
     }
 
     @Test
