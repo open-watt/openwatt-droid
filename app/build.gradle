@@ -3,6 +3,30 @@ plugins {
     id 'org.jetbrains.kotlin.android'
 }
 
+// Robolectric runs the form tests on a copy of Android. Left alone it downloads
+// that copy when the first test starts, without a retry, and the download often
+// fails on a build host. Gradle fetches it here instead, and Robolectric is told
+// to use these copies and download nothing. Robolectric 4.14.1 needs two: the SDK
+// the tests run on (34) and its newest (35), which it reads the app's resources
+// with. Each has its own configuration because both are versions of one module.
+// A missing copy fails the tests with its name.
+configurations {
+    robolectricAndroid {
+        transitive = false
+    }
+    robolectricAndroidNewest {
+        transitive = false
+    }
+}
+
+def robolectricRuntimeDir = layout.buildDirectory.dir('robolectric')
+
+def robolectricRuntime = tasks.register('robolectricRuntime', Copy) {
+    from configurations.robolectricAndroid
+    from configurations.robolectricAndroidNewest
+    into robolectricRuntimeDir
+}
+
 android {
     namespace 'com.openwatt.droid'
     compileSdk 34
@@ -40,6 +64,11 @@ android {
     testOptions {
         unitTests {
             includeAndroidResources = true
+            all {
+                dependsOn robolectricRuntime
+                systemProperty 'robolectric.offline', 'true'
+                systemProperty 'robolectric.dependency.dir', robolectricRuntimeDir.get().asFile.path
+            }
         }
     }
 }
@@ -76,6 +105,8 @@ dependencies {
     // Testing
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.robolectric:robolectric:4.14.1'
+    robolectricAndroid 'org.robolectric:android-all-instrumented:14-robolectric-10818077-i7'
+    robolectricAndroidNewest 'org.robolectric:android-all-instrumented:15-robolectric-12650502-i7'
     testImplementation 'com.squareup.okhttp3:mockwebserver:4.12.0'
     androidTestImplementation 'androidx.test.ext:junit:1.1.5'
     androidTestImplementation 'androidx.test.espresso:espresso-core:3.5.1'
