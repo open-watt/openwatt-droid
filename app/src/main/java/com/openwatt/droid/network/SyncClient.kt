@@ -147,12 +147,17 @@ class SyncClient(private val server: Server) {
         openSocket()
     }
 
+    /** Command path of each collection and member type, by schema name. Empty until the schema loads. */
+    var collectionPaths: Map<String, String> = emptyMap()
+        private set
+
     /**
      * Prime the store's per-type default map from the schema. Call this once
      * after `/api/schema` loads, before opening a sync session, so that
      * incoming `bind` messages can seed unset properties with their defaults.
      */
     fun setSchemas(schemas: Map<String, CollectionSchema>) {
+        collectionPaths = schemas.mapValues { (_, s) -> s.path }
         val typeDefaults = schemas.mapValues { (_, s) ->
             s.properties.mapValues { (_, p) -> p.default }
         }

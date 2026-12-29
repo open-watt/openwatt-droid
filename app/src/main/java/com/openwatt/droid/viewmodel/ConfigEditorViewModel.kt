@@ -273,17 +273,20 @@ class ConfigEditorViewModel(application: Application) : AndroidViewModel(applica
      * Load collection item names for reference field suggestions, via the
      * collection's auto-generated `list` command over the sync socket
      * (`result.value` is a plain name array). Falls back to the CLI REST
-     * endpoint while the socket is down.
+     * endpoint while the socket is down. Without choices the field still
+     * takes a typed name.
      */
     fun loadCollectionRef(refType: String) {
         val server = serverId?.let { serverRepository.getServer(it) } ?: return
         val client = syncClient
 
+        val path = referenceListPath(refType, client?.collectionPaths.orEmpty())
+
         viewModelScope.launch {
             try {
-                val names = client?.cmd("/$refType/list")?.getOrNull()
+                val names = client?.cmd("$path/list")?.getOrNull()
                     ?.let { (it.value as? List<*>)?.filterIsInstance<String>() }
-                    ?: cliClient.listCollection(server, "/$refType").getOrNull()
+                    ?: cliClient.listCollection(server, path).getOrNull()
                         ?.map { it.name }
                     ?: return@launch
                 _refLoaded.value = refType to names
@@ -338,6 +341,19 @@ internal fun wireValue(type: String?, value: Any?): Any? {
     value.toLongOrNull()?.let { return it }
     value.toDoubleOrNull()?.let { return it }
     return value
+}
+
+/**
+ * Where the items a `#type` or `#type[]` reference may name are listed. A
+ * collection can sit anywhere in the command tree, so its path comes from the
+ * schema. Interface references are typed `iface`, which the schema lists as
+ * `interface`.
+ */
+internal fun referenceListPath(refType: String, collectionPaths: Map<String, String>): String {
+    val name = refType.removeSuffix("[]")
+    return collectionPaths[name]
+        ?: collectionPaths["interface"]?.takeIf { name == "iface" }
+        ?: "/$name"
 }
 
 /**
