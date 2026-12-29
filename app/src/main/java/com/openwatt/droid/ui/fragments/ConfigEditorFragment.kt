@@ -28,6 +28,7 @@ import com.openwatt.droid.ui.config.BackpressureChartView
 import com.openwatt.droid.ui.config.FieldState
 import com.openwatt.droid.ui.config.PropertyFieldFactory
 import com.openwatt.droid.ui.config.RateChartView
+import com.openwatt.droid.ui.config.changedValues
 import com.openwatt.droid.ui.config.savableValues
 import com.openwatt.droid.viewmodel.ConfigEditorViewModel
 
@@ -429,11 +430,17 @@ class ConfigEditorFragment : Fragment() {
                     Snackbar.make(binding.root, result.message, Snackbar.LENGTH_LONG).show()
                     viewModel.clearSaveResult()
                 }
+                is ConfigEditorViewModel.SaveResult.Refused -> {
+                    showRefused(result.messages)
+                    viewModel.clearSaveResult()
+                }
                 null -> {}
             }
         }
 
         viewModel.isSaving.observe(viewLifecycleOwner) { isSaving ->
+            // An edit made now would be lost when the form closes or shows the answers.
+            binding.root.locked = isSaving
             binding.btnSave.isEnabled = !isSaving
             binding.btnReset.isEnabled = !isSaving
             binding.progressBar.visibility = if (isSaving) View.VISIBLE else View.GONE
@@ -452,20 +459,12 @@ class ConfigEditorFragment : Fragment() {
             for (fields in fieldViews.values) {
                 for (fieldView in fields) {
                     val state = fieldView.tag as? FieldState ?: continue
-                    if (state.isDirty()) continue
                     // Don't disturb a field the user is actively editing —
                     // setText on a focused EditText resets the cursor and
                     // churns the IME's InputConnection (session-id-mismatch
                     // spam, red spell-check underline flicker).
                     if (fieldView.hasFocus() || fieldView.findFocus() != null) continue
-                    val key = state.key
-                    val newValue = getItemValue(key)
-                    val unwrapped = PropertyFieldFactory.unwrapQuantity(newValue)
-                    // Skip no-op writes: setText with an identical string
-                    // still fires TextWatchers and nukes the cursor.
-                    if (state.getValue() == unwrapped) continue
-                    state.setValue(unwrapped)
-                    state.originalValue = unwrapped
+                    PropertyFieldFactory.updateValue(fieldView, getItemValue(state.key))
                 }
             }
             val newFlags = (updatedItem.properties["flags"] as? Number)?.toInt() ?: 0
@@ -474,6 +473,7 @@ class ConfigEditorFragment : Fragment() {
 
         viewModel.commentResult.observe(viewLifecycleOwner) { result ->
             if (result is ConfigEditorViewModel.SaveResult.Error) {
+                commentValue = getItemValue("comment")?.toString() ?: ""
                 Snackbar.make(binding.root, "Comment: ${result.message}", Snackbar.LENGTH_LONG).show()
             }
         }
@@ -481,6 +481,25 @@ class ConfigEditorFragment : Fragment() {
         viewModel.rateHistoryVersion.observe(viewLifecycleOwner) {
             if (_binding != null) updateCharts()
         }
+    }
+
+    /** Some changes were refused: say why, and leave the form ready to correct. */
+    private fun showRefused(messages: Map<String, String>) {
+        viewModel.currentItem()?.let { item = it }
+        for (state in fieldStates().filter { it.isDirty() }) {
+            // Keep a refused entry so it can be corrected. Fields that were saved
+            // show the server's value, as does a refused reset, left blank.
+            if (state.key in messages && state.getValue() != "") continue
+            state.load(PropertyFieldFactory.unwrapQuantity(getItemValue(state.key)))
+        }
+
+        AlertDialog.Builder(requireContext())
+            .setTitle("Not saved")
+            .setMessage(messages.entries.joinToString("\n") { (key, text) ->
+                "${PropertyFieldFactory.formatLabel(key)}: $text"
+            })
+            .setPositiveButton("OK", null)
+            .show()
     }
 
     private fun updateFlagIndicators(flagsValue: Int) {
@@ -492,28 +511,22 @@ class ConfigEditorFragment : Fragment() {
         }
     }
 
-    private fun saveItem() {
-        val values = extractAllValues()
+    private fun fieldStates(): List<FieldState> =
+        fieldViews.values.flatten().mapNotNull { it.tag as? FieldState }
 
-        viewModel.save(
-            isNew = isNew,
-            values = values,
-            originalItem = item,
-        )
+    private fun saveItem() {
+        if (isNew) viewModel.create(savableValues(fieldStates())) else viewModel.saveChanges(changedValues(fieldStates()))
     }
 
     private fun resetForm() {
         for (fields in fieldViews.values) {
             for (fieldView in fields) {
                 val state = fieldView.tag as? FieldState ?: continue
-                state.setValue(state.originalValue)
+                state.load(state.originalValue)
                 PropertyFieldFactory.updateDirtyIndicator(fieldView)
             }
         }
     }
-
-    private fun extractAllValues(): Map<String, Any?> =
-        savableValues(fieldViews.values.flatten().mapNotNull { it.tag as? FieldState })
 
     private fun hasUnsavedChanges(): Boolean {
         return fieldViews.values.any { fields ->
