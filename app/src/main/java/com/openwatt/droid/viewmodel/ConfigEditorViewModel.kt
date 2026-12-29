@@ -27,11 +27,9 @@ class ConfigEditorViewModel(application: Application) : AndroidViewModel(applica
     private val _isSaving = MutableLiveData(false)
     val isSaving: LiveData<Boolean> = _isSaving
 
-    /** Cache of enum values: enumName -> {displayName -> value} */
-    private val enumCache = mutableMapOf<String, Map<String, Any>>()
-
-    private val _enumLoaded = MutableLiveData<Pair<String, Map<String, Any>>>()
-    val enumLoaded: LiveData<Pair<String, Map<String, Any>>> = _enumLoaded
+    /** Every enum loaded so far: enumName -> {displayName -> value} */
+    private val _enums = MutableLiveData<Map<String, Map<String, Any>>>(emptyMap())
+    val enums: LiveData<Map<String, Map<String, Any>>> = _enums
 
     private val _refLoaded = MutableLiveData<Pair<String, List<String>>>()
     val refLoaded: LiveData<Pair<String, List<String>>> = _refLoaded
@@ -222,7 +220,7 @@ class ConfigEditorViewModel(application: Application) : AndroidViewModel(applica
                             k != "flags" && k != "_originalName" && v != null &&
                                 (v !is String || v.isNotEmpty())
                         }
-                        .associate { (k, v) -> k to coerceForWire(v) }
+                        .associate { (k, v) -> k to wireValue(typeOf(k), v) }
 
                     client.create(typeName, props).onSuccess {
                         _saveResult.value = SaveResult.Success
@@ -248,7 +246,7 @@ class ConfigEditorViewModel(application: Application) : AndroidViewModel(applica
                             // Field was cleared — reset to default
                             client.resetProperty(handle, key)
                         } else if (strValue.isNotEmpty()) {
-                            client.setProperty(handle, key, coerceForWire(value))
+                            client.setProperty(handle, key, wireValue(typeOf(key), value))
                         }
                     }
 
@@ -262,38 +260,20 @@ class ConfigEditorViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
-    /**
-     * Coerce form-field values into types the sync API expects on the wire.
-     * Strings that parse cleanly as numbers/booleans are converted; everything
-     * else passes through so the backend can handle unit-suffixed strings etc.
-     */
-    private fun coerceForWire(value: Any?): Any? {
-        if (value !is String) return value
-        when (value.lowercase()) {
-            "true" -> return true
-            "false" -> return false
-        }
-        value.toLongOrNull()?.let { return it }
-        value.toDoubleOrNull()?.let { return it }
-        return value
-    }
+    private fun typeOf(key: String): String? = schema?.properties?.get(key)?.primaryType
 
     /**
      * Load enum values asynchronously via the sync socket.
      */
     fun loadEnum(enumName: String) {
-        enumCache[enumName]?.let {
-            _enumLoaded.value = enumName to it
-            return
-        }
+        if (_enums.value.orEmpty().containsKey(enumName)) return
 
         val client = syncClient ?: return
 
         viewModelScope.launch {
             try {
                 client.getEnum(enumName).onSuccess { options ->
-                    enumCache[enumName] = options
-                    _enumLoaded.value = enumName to options
+                    _enums.value = _enums.value.orEmpty() + (enumName to options)
                 }
             } catch (_: Exception) {
                 // Silently fail — field will show raw value
@@ -349,4 +329,21 @@ class ConfigEditorViewModel(application: Application) : AndroidViewModel(applica
         data object Success : SaveResult()
         data class Error(val message: String) : SaveResult()
     }
+}
+
+/**
+ * Coerce a form-field value into the type the sync API expects on the wire.
+ * Strings that parse cleanly as numbers/booleans are converted; everything
+ * else passes through so the backend can handle unit-suffixed strings etc.
+ * An enum member's name stays text even if it looks like a number.
+ */
+internal fun wireValue(type: String?, value: Any?): Any? {
+    if (value !is String || type?.startsWith("enum_") == true) return value
+    when (value.lowercase()) {
+        "true" -> return true
+        "false" -> return false
+    }
+    value.toLongOrNull()?.let { return it }
+    value.toDoubleOrNull()?.let { return it }
+    return value
 }

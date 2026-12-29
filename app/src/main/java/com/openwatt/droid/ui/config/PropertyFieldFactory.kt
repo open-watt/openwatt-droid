@@ -285,24 +285,18 @@ object PropertyFieldFactory {
         wrapper.addView(inputLayout)
 
         // Store enum mapping for value extraction
-        val enumMap = mutableMapOf<String, Any>() // displayName -> value
+        val enumMap = mutableMapOf<String, Any>() // member name -> value
         wrapper.setTag(R.id.tag_enum_map, enumMap)
         wrapper.setTag(R.id.tag_enum_name, enumName)
 
-        val state = object : FieldState(key, value) {
-            override fun getValue(): Any? {
-                val text = autoComplete.text?.toString() ?: ""
-                // Try to map display name back to numeric value
-                return enumMap[text] ?: text.toLongOrNull() ?: text
-            }
-
-            override fun setValue(v: Any?) {
-                // Try to find display name for this value
-                val displayName = enumMap.entries.find { it.value.toString() == v?.toString() }?.key
-                autoComplete.setText(displayName ?: v?.toString() ?: "", false)
-            }
+        val state = EnumFieldState(key, value, enumMap) { text ->
+            // Rewriting the same text would close an open list.
+            if (autoComplete.text?.toString() != text) autoComplete.setText(text, false)
         }
         wrapper.tag = state
+        autoComplete.setOnItemClickListener { parent, _, position, _ ->
+            state.pick(parent.getItemAtPosition(position).toString())
+        }
 
         // Request async enum loading
         enumLoader?.invoke(enumName)
@@ -675,9 +669,12 @@ object PropertyFieldFactory {
     /**
      * Populate an enum dropdown after async loading.
      */
-    fun populateEnumField(fieldView: View, options: Map<String, Any>, currentValue: Any?) {
+    fun populateEnumField(fieldView: View, options: Map<String, Any>) {
         val autoComplete = fieldView.findViewWithTag<AutoCompleteTextView>("enum_input") ?: return
         val enumMap = fieldView.getTag(R.id.tag_enum_map) as? MutableMap<String, Any> ?: return
+        val state = fieldView.tag as? FieldState ?: return
+        // The members can arrive again after the user has picked one.
+        val picked = state.isDirty()
 
         enumMap.clear()
         enumMap.putAll(options)
@@ -686,11 +683,7 @@ object PropertyFieldFactory {
         val adapter = ArrayAdapter(fieldView.context, android.R.layout.simple_dropdown_item_1line, displayNames)
         autoComplete.setAdapter(adapter)
 
-        // Set current display name
-        val currentDisplay = options.entries.find { it.value.toString() == currentValue?.toString() }?.key
-        if (currentDisplay != null) {
-            autoComplete.setText(currentDisplay, false)
-        }
+        if (!picked) state.setValue(state.originalValue)
     }
 
     /**
@@ -714,7 +707,10 @@ abstract class FieldState(
     abstract fun getValue(): Any?
     abstract fun setValue(v: Any?)
 
-    fun isDirty(): Boolean {
+    /** False while the field holds something the server would not accept. */
+    open fun canSave(): Boolean = true
+
+    open fun isDirty(): Boolean {
         val current = getValue()
         return normalizeForComparison(current) != normalizeForComparison(originalValue)
     }
@@ -727,5 +723,45 @@ abstract class FieldState(
             return if (d == d.toLong().toDouble()) d.toLong().toString() else d.toString()
         }
         return value.toString()
+    }
+}
+
+/** The values a save may send, by property. */
+fun savableValues(states: Iterable<FieldState>): Map<String, Any?> =
+    states.filter { it.canSave() }.associate { it.key to it.getValue() }
+
+/**
+ * An enum field. The server reports a value as a number but accepts only the
+ * member's name. [members] is empty until the enum has loaded. Until then, or
+ * if no member has the value, the number is only shown: it may look like the
+ * name of another member.
+ */
+class EnumFieldState(
+    key: String,
+    value: Any?,
+    private val members: Map<String, Any>,
+    private val show: (String) -> Unit,
+) : FieldState(key, value) {
+    /** The chosen member, empty if there is no value, or null if it has no name. */
+    private var name: String? = nameOf(value)
+
+    fun pick(member: String) {
+        name = member
+    }
+
+    override fun getValue(): Any? = name
+
+    override fun setValue(v: Any?) {
+        name = nameOf(v)
+        show(name ?: v.toString())
+    }
+
+    override fun canSave(): Boolean = members.isNotEmpty() && name != null
+
+    override fun isDirty(): Boolean = canSave() && name != nameOf(originalValue)
+
+    private fun nameOf(v: Any?): String? {
+        val text = v?.toString().orEmpty()
+        return if (text.isEmpty()) "" else members.entries.find { it.value.toString() == text }?.key
     }
 }
