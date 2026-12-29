@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Tags used by PropertyFieldFactory for enum/reference fields -->
+    <!-- Tags used by PropertyFieldFactory -->
     <item name="tag_enum_map" type="id" />
     <item name="tag_enum_name" type="id" />
     <item name="tag_ref_type" type="id" />
     <item name="tag_ref_choices" type="id" />
+    <item name="tag_label_colors" type="id" />
 </resources>

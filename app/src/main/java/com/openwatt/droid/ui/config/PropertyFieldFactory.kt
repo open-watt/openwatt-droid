@@ -1,6 +1,7 @@
 package com.openwatt.droid.ui.config
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.text.InputType
 import android.view.View
 import android.view.ViewGroup
@@ -82,12 +83,11 @@ object PropertyFieldFactory {
         val state = fieldView.tag as? FieldState ?: return
         val label = fieldView.findViewWithTag<TextView>("field_label")
         if (label != null) {
-            val color = if (state.isDirty()) {
-                ContextCompat.getColor(fieldView.context, R.color.purple_500)
+            if (state.isDirty()) {
+                label.setTextColor(ContextCompat.getColor(fieldView.context, R.color.purple_500))
             } else {
-                label.currentTextColor // Keep current default
+                (label.getTag(R.id.tag_label_colors) as? ColorStateList)?.let { label.setTextColor(it) }
             }
-            label.setTextColor(color)
         }
     }
 
@@ -555,6 +555,14 @@ object PropertyFieldFactory {
             )
             editText.isEnabled = !isReadOnly
             itemFields.add(editText)
+            // The text is set above, so only the user's changes reach this.
+            editText.addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) {
+                    updateDirtyIndicator(wrapper)
+                }
+            })
 
             inputLayout.addView(editText)
             row.addView(inputLayout)
@@ -657,6 +665,8 @@ object PropertyFieldFactory {
                     bottomMargin = (4 * context.resources.displayMetrics.density).toInt()
                 }
             }
+            // The colours to return to when an edit is undone.
+            label.setTag(R.id.tag_label_colors, label.textColors)
             wrapper.addView(label)
         }
 
