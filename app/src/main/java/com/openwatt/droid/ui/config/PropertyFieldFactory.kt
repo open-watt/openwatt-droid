@@ -40,17 +40,14 @@ object PropertyFieldFactory {
         val type = prop.primaryType
         val isReadOnly = prop.isReadOnly
 
-        // Unwrap backend quantity objects {q, u}
-        val unwrapped = unwrapQuantity(value)
-
         return when {
-            type == "bool" -> createBoolField(context, key, unwrapped, isReadOnly)
-            type == "enum_ObjectFlags" -> createBitfieldField(context, key, unwrapped, isReadOnly)
-            type.startsWith("enum_") -> createEnumField(context, key, type, unwrapped, isReadOnly, enumLoader)
-            type.startsWith("#") -> createReferenceField(context, key, type, unwrapped, isReadOnly, refLoader)
-            type.startsWith("q_") -> createQuantityField(context, key, type, unwrapped, isReadOnly)
-            type.endsWith("[]") -> createArrayField(context, key, type, unwrapped, isReadOnly)
-            else -> createBasicField(context, key, type, unwrapped, isReadOnly, prop.default)
+            type == "bool" -> createBoolField(context, key, value, isReadOnly)
+            type == "enum_ObjectFlags" -> createBitfieldField(context, key, value, isReadOnly)
+            type.startsWith("enum_") -> createEnumField(context, key, type, value, isReadOnly, enumLoader)
+            type.startsWith("#") -> createReferenceField(context, key, type, value, isReadOnly, refLoader)
+            type.startsWith("q_") -> createQuantityField(context, key, type, value, isReadOnly)
+            type.endsWith("[]") -> createArrayField(context, key, type, value, isReadOnly)
+            else -> createBasicField(context, key, type, value, isReadOnly)
         }
     }
 
@@ -74,7 +71,7 @@ object PropertyFieldFactory {
      * Update a field's displayed value (for live backend updates on non-dirty fields).
      */
     fun updateValue(fieldView: View, newValue: Any?) {
-        (fieldView.tag as? FieldState)?.refresh(unwrapQuantity(newValue))
+        (fieldView.tag as? FieldState)?.refresh(newValue)
     }
 
     /**
@@ -101,7 +98,6 @@ object PropertyFieldFactory {
         type: String,
         value: Any?,
         isReadOnly: Boolean,
-        default: Any?,
     ): View {
         val wrapper = createFieldWrapper(context, key)
 
@@ -144,6 +140,10 @@ object PropertyFieldFactory {
                     inputType = InputType.TYPE_CLASS_TEXT
                     hint = "00:11:22:33:44:55:66:77"
                 }
+                "Duration" -> {
+                    inputType = InputType.TYPE_CLASS_TEXT
+                    hint = "1h30min, 5s, 300ms"
+                }
                 "dt" -> {
                     inputType = InputType.TYPE_CLASS_DATETIME
                 }
@@ -184,8 +184,10 @@ object PropertyFieldFactory {
             override fun show(v: Any?) {
                 editText.setText(v?.toString() ?: "")
             }
+
+            override fun fromServer(v: Any?): Any? = if (type == "Duration") durationText(v) else super.fromServer(v)
         }
-        state.load(value ?: unwrapQuantity(default))
+        state.load(value)
         wrapper.tag = state
 
         // Track changes for dirty indicator
@@ -685,7 +687,7 @@ object PropertyFieldFactory {
 }
 
 /**
- * Tracks a form field's current value against the one the server last gave.
+ * Tracks a form field's current value against the one the server last gave, or its default.
  */
 abstract class FieldState(val key: String) {
     var originalValue: Any? = null
@@ -699,11 +701,15 @@ abstract class FieldState(val key: String) {
     abstract fun getValue(): Any?
     protected abstract fun show(v: Any?)
 
+    /** A value from the server, as [show] takes it. */
+    protected open fun fromServer(v: Any?): Any? = PropertyFieldFactory.unwrapQuantity(v)
+
     /** Show a value from the server, dropping any edit. */
     fun load(v: Any?) {
-        originalValue = v
+        val value = fromServer(v)
+        originalValue = value
         loading = true
-        show(v)
+        show(value)
         loading = false
         unedited = getValue()
     }
@@ -711,23 +717,16 @@ abstract class FieldState(val key: String) {
     /** Follow a live update, unless the user has edited the field. */
     fun refresh(v: Any?) {
         // Showing a value that has not changed would still move the cursor.
-        if (!isDirty() && v != originalValue) load(v)
+        if (!isDirty() && fromServer(v) != originalValue) load(v)
     }
-
-    /** False while the field holds something the server would not accept. */
-    open fun canSave(): Boolean = true
 
     /** Whether the user has changed the field. */
     fun isDirty(): Boolean = !loading && getValue() != unedited
 }
 
-/** The values a new item may be created with, by property. */
-fun savableValues(states: Iterable<FieldState>): Map<String, Any?> =
-    states.filter { it.canSave() }.associate { it.key to it.getValue() }
-
 /** The values the user has changed, by property. */
 fun changedValues(states: Iterable<FieldState>): Map<String, Any?> =
-    savableValues(states.filter { it.isDirty() })
+    states.filter { it.isDirty() }.associate { it.key to it.getValue() }
 
 /**
  * An enum field. The server reports a value as a number but accepts only the
@@ -754,6 +753,4 @@ class EnumFieldState(
         name = if (text.isEmpty()) "" else members.entries.find { it.value.toString() == text }?.key
         showText(name ?: text)
     }
-
-    override fun canSave(): Boolean = members.isNotEmpty() && name != null
 }

@@ -22,18 +22,18 @@ class EnumFieldStateTest {
         load(state)
         assertEquals("88a8", shown)
         assertFalse(state.isDirty())
-        assertEquals(mapOf("tag" to "88a8"), savableValues(listOf(state)))
+        assertEquals("88a8", state.getValue())
     }
 
     @Test
     fun `leaves out a value while the members are not loaded`() {
-        assertTrue(savableValues(listOf(field(2L))).isEmpty())
+        assertTrue(changedValues(listOf(field(2L))).isEmpty())
     }
 
     @Test
     fun `leaves out a blank field while the members are not loaded`() {
-        assertTrue(savableValues(listOf(field(null))).isEmpty())
-        assertTrue(savableValues(listOf(field(""))).isEmpty())
+        assertTrue(changedValues(listOf(field(null))).isEmpty())
+        assertTrue(changedValues(listOf(field(""))).isEmpty())
     }
 
     @Test
@@ -42,7 +42,7 @@ class EnumFieldStateTest {
         load(state)
         assertEquals("8100", shown)
         assertFalse(state.isDirty())
-        assertTrue(savableValues(listOf(state)).isEmpty())
+        assertTrue(changedValues(listOf(state)).isEmpty())
     }
 
     @Test
@@ -51,7 +51,7 @@ class EnumFieldStateTest {
         load(state)
         state.pick("8100")
         assertTrue(state.isDirty())
-        assertEquals(mapOf("tag" to "8100"), savableValues(listOf(state)))
+        assertEquals(mapOf("tag" to "8100"), changedValues(listOf(state)))
     }
 
     @Test
@@ -90,6 +90,6 @@ class EnumFieldStateTest {
         val state = field(null)
         load(state)
         assertFalse(state.isDirty())
-        assertEquals(mapOf("tag" to ""), savableValues(listOf(state)))
+        assertTrue(changedValues(listOf(state)).isEmpty())
     }
 }
