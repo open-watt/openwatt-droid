@@ -345,18 +345,25 @@ class SyncClient(private val server: Server) {
      * A failure is [RequestRefused] or [RequestNotSent] when the node certainly
      * did not act. Any other failure came after the request was sent, with no
      * answer, so the node may have acted on it.
+     *
+     * [onAnswer] sees the reply where frames are read, before any frame that
+     * came after it is handled.
      */
     internal suspend fun request(
         msg: Map<String, Any?>,
         timeoutMs: Long = 10_000,
         onSamples: ((JsonObject) -> Unit)? = null,
+        onAnswer: ((JsonObject) -> Unit)? = null,
     ): Result<JsonObject> {
         val socket = ws ?: return Result.failure(RequestNotSent("sync socket not connected"))
         val seq = seqCounter.getAndIncrement()
         val deferred = CompletableDeferred<Result<JsonObject>>()
         synchronized(lock) {
             pending[seq] = PendingRequest(
-                onReply = { json -> deferred.complete(Result.success(json)) },
+                onReply = { json ->
+                    onAnswer?.invoke(json)
+                    deferred.complete(Result.success(json))
+                },
                 onError = { text -> deferred.complete(Result.failure(RequestRefused(text))) },
                 onSamples = onSamples,
                 onLost = { text -> deferred.complete(Result.failure(IOException(text))) },
@@ -413,7 +420,7 @@ class SyncClient(private val server: Server) {
             put("points", maxPoints.coerceAtLeast(1))
         }
         val samples = mutableListOf<ModelMirror.Sample>()
-        return request(msg, timeoutMs = 15_000) { json ->
+        return request(msg, timeoutMs = 15_000, onSamples = { json ->
             json.get("s")?.takeIf { it.isJsonArray }?.asJsonArray?.forEach { sample ->
                 val arr = sample.takeIf { it.isJsonArray }?.asJsonArray ?: return@forEach
                 if (arr.size() < 2) return@forEach
@@ -421,7 +428,7 @@ class SyncClient(private val server: Server) {
                 val (value, _) = ModelMirror.unpackQuantity(parseValue(arr.get(1)))
                 samples += ModelMirror.Sample(time, value)
             }
-        }.map { samples }
+        }).map { samples }
     }
 
     /**

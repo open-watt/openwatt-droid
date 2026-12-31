@@ -158,7 +158,11 @@ class Device(
                 val (resolvedValue, resolvedUnit) = com.openwatt.droid.util.UnitConverter.resolveQuantity(rawValue, rawUnit)
                 if (values[localPath] != resolvedValue) changed = true
                 values[localPath] = resolvedValue
-                resolvedUnit?.let { units[localPath] = it }
+                resolvedUnit?.let {
+                    // The same number in another unit is another reading to show.
+                    if (units[localPath] != it) changed = true
+                    units[localPath] = it
+                }
 
                 val age = (entry["age"] as? Number)?.toDouble()
                 if (age != null) {

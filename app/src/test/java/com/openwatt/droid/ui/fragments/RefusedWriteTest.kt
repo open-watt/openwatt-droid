@@ -15,6 +15,7 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.openwatt.droid.R
 import com.openwatt.droid.model.Server
+import com.openwatt.droid.model.ValueFormatter
 import com.openwatt.droid.network.SyncClientManager
 import com.openwatt.droid.repository.ServerRepository
 import okhttp3.Response
@@ -26,6 +27,8 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -44,7 +47,8 @@ import java.util.concurrent.CopyOnWriteArrayList
  * The device list says its `charge.setpoint` can be written. The node has since
  * made it read-only: it reports 16 A and refuses every write. It also refuses to
  * turn off the car's `socket` switch, which it reports as on. [onWrite] can make
- * it take a write and say nothing, or close the connection instead of answering.
+ * it take a write and say nothing, close the connection instead of answering,
+ * accept the write, or accept it but keep the switch on.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -65,6 +69,9 @@ class RefusedWriteTest {
 
     private val node = MockWebServer()
     private var onWrite = "refuse"
+
+    /** The state of the car's switch on the node, which it reports whenever it is asked. */
+    private var socketOn = true
     private var acksClose = true
     private val socketFrames = CopyOnWriteArrayList<JsonObject>()
     private lateinit var server: Server
@@ -99,7 +106,7 @@ class RefusedWriteTest {
                         send(
                             mapOf(
                                 "kind" to "add", "h" to 4, "path" to "device:car.socket.switch",
-                                "class" to "element", "access" to "read_write", "v" to true,
+                                "class" to "element", "access" to "read_write", "v" to socketOn,
                             ),
                         )
                     }
@@ -108,6 +115,34 @@ class RefusedWriteTest {
                 "set" -> when (onWrite) {
                     "refuse" -> send(mapOf("kind" to "err", "seq" to seq, "code" to "denied", "text" to REASON))
                     "drop" -> webSocket.close(1001, "going away")
+                    "accept" -> {
+                        // Only the answer carries the new state: the node reports nothing more.
+                        socketOn = frame.get("value").asBoolean
+                        send(mapOf("kind" to "res", "seq" to seq, "value" to socketOn))
+                    }
+                    "keep" -> send(mapOf("kind" to "res", "seq" to seq, "value" to socketOn))
+                    // The node accepts, and in the same message reports the switch on again.
+                    "accept, then on again" -> webSocket.send(
+                        Gson().toJson(
+                            listOf(
+                                mapOf("kind" to "res", "seq" to seq, "value" to frame.get("value").asBoolean),
+                                mapOf("kind" to "val", "h" to 4, "s" to listOf(listOf(System.currentTimeMillis(), true))),
+                            ),
+                        ),
+                    )
+                    // The node answers with the number asked for, in another unit.
+                    "accept the number in milliamps" -> send(
+                        mapOf("kind" to "res", "seq" to seq, "value" to mapOf("q" to frame.get("value").asNumber, "u" to "mA")),
+                    )
+                    // The node reports the old setpoint, then answers in another unit.
+                    "accept in milliamps" -> webSocket.send(
+                        Gson().toJson(
+                            listOf(
+                                mapOf("kind" to "val", "h" to 2, "s" to listOf(listOf(System.currentTimeMillis(), 16))),
+                                mapOf("kind" to "res", "seq" to seq, "value" to mapOf("q" to 8000, "u" to "mA")),
+                            ),
+                        ),
+                    )
                     else -> Unit
                 }
                 else -> send(mapOf("kind" to "res", "seq" to seq))
@@ -280,6 +315,106 @@ class RefusedWriteTest {
         pump(1500)
         assertEquals(listOf("false"), writes().map { it.get("value").toString() })
         assertEquals("the switch shows what the node last reported", true, toggle()!!.isChecked)
+    }
+
+    @Test
+    fun `a switch the node accepts changes without a message`() {
+        onWrite = "accept"
+        openCar()
+
+        toggle()!!.performClick()
+        pumpUntil("the write") { writes().isNotEmpty() }
+        // Longer than the app waits for an answer, so a missed answer would show.
+        pump(12_000)
+        assertEquals(listOf("false"), writes().map { it.get("value").toString() })
+        assertNull(ShadowAlertDialog.getLatestAlertDialog()?.let { shadowOf(it).message })
+        assertEquals("the node saw $socketFrames", false, toggle()!!.isChecked)
+
+        // The tap alone turns the switch off on screen. A second tap asks for on
+        // only if the screen took the node's answer; otherwise it would ask for off again.
+        toggle()!!.performClick()
+        pumpUntil("the second write") { writes().size == 2 }
+        assertEquals(listOf("false", "true"), writes().map { it.get("value").toString() })
+    }
+
+    @Test
+    fun `a switch the node accepts but keeps on goes back to on without a message`() {
+        onWrite = "keep"
+        openCar()
+
+        toggle()!!.performClick()
+        pumpUntil("the write") { writes().isNotEmpty() }
+        pumpUntil("the switch, back on") { toggle()?.isChecked == true }
+        pump(12_000)
+        assertEquals(listOf("false"), writes().map { it.get("value").toString() })
+        assertEquals(true, toggle()!!.isChecked)
+        assertNull(ShadowAlertDialog.getLatestAlertDialog())
+    }
+
+    @Test
+    fun `a state the node reports after its answer is the one shown`() {
+        onWrite = "accept, then on again"
+        openCar()
+
+        toggle()!!.performClick()
+        pumpUntil("the write") { writes().isNotEmpty() }
+        pumpUntil("the switch, back on") { toggle()?.isChecked == true }
+        pump(1500)
+        assertEquals(true, toggle()!!.isChecked)
+        assertEquals(true, SyncClientManager.get(server).model.getReading("car.socket.switch")?.first)
+        assertNull(ShadowAlertDialog.getLatestAlertDialog())
+
+        // The next tap asks for off, as the switch is on.
+        toggle()!!.performClick()
+        pumpUntil("the second write") { writes().size == 2 }
+        assertEquals(listOf("false", "false"), writes().map { it.get("value").toString() })
+    }
+
+    @Test
+    fun `an answer in another unit is shown with that unit`() {
+        onWrite = "accept in milliamps"
+        openCar()
+
+        tile()!!.performClick()
+        pump()
+        val edit = ShadowAlertDialog.getLatestAlertDialog()
+        all(shadowOf(edit).view).filterIsInstance<EditText>().single().setText("8")
+        edit.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        pumpUntil("the write") { writes().isNotEmpty() }
+        // Long enough for the report that came before the answer to be passed on.
+        pump(1500)
+
+        val reading = SyncClientManager.get(server).model.getReading("car.charge.setpoint")
+        assertEquals(8000.0, (reading?.first as Number).toDouble(), 0.0)
+        assertEquals("mA", reading.second)
+        val inMilliamps = ValueFormatter.format(8000, "default", "mA")
+        assertNotEquals(inMilliamps, ValueFormatter.format(8000, "default", ""))
+        assertNotEquals(inMilliamps, ValueFormatter.format(8000, "default", "A"))
+        assertEquals(inMilliamps, tileTexts()[1])
+        assertEquals(1, writes().size)
+    }
+
+    @Test
+    fun `an answer with the same number in another unit is shown with that unit`() {
+        onWrite = "accept the number in milliamps"
+        openCar()
+        val before = tileTexts()[1]
+
+        tile()!!.performClick()
+        pump()
+        val edit = ShadowAlertDialog.getLatestAlertDialog()
+        all(shadowOf(edit).view).filterIsInstance<EditText>().single().setText("16")
+        edit.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        pumpUntil("the write") { writes().isNotEmpty() }
+        pump(1500)
+
+        val reading = SyncClientManager.get(server).model.getReading("car.charge.setpoint")
+        assertEquals(16.0, (reading?.first as Number).toDouble(), 0.0)
+        assertEquals("mA", reading.second)
+        val inMilliamps = ValueFormatter.format(16, "default", "mA")
+        assertNotEquals(inMilliamps, before)
+        assertEquals(inMilliamps, tileTexts()[1])
+        assertEquals(1, writes().size)
     }
 
     @Test

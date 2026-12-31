@@ -178,8 +178,30 @@ class ModelMirror internal constructor(private val sync: SyncClient) {
         } else {
             mapOf("kind" to "set", "path" to "device:$subject", "value" to value)
         }
-        return sync.request(msg).map { json -> sync.parseValue(json.get("value")) }
+        return sync.request(msg, onAnswer = { json ->
+            if (json.has("value")) onApplied(subject, sync.parseValue(json.get("value")))
+        }).map { json -> sync.parseValue(json.get("value")) }
     }
+
+    /**
+     * Keep the value a write's answer carries. Otherwise a change still waiting
+     * to be passed on would put the value from before the write back. Taken in
+     * the order frames arrive, so a reading that follows the answer replaces it.
+     */
+    private fun onApplied(subject: String, applied: Any?) {
+        val (value, unit) = unpackQuantity(applied)
+        synchronized(lock) {
+            val node = byPath[subject] ?: return
+            node.value = value
+            if (unit.isNotEmpty()) node.unit = unit
+            dirty.add(node)
+        }
+        scheduleChange()
+    }
+
+    /** The value and unit held for [path] now, or null if the node has not named it. */
+    fun getReading(path: String): Pair<Any?, String>? =
+        synchronized(lock) { byPath[subjectOf(path)]?.let { it.value to it.unit } }
 
     fun getNode(path: String): Node? = synchronized(lock) { byPath[subjectOf(path)] }
 
