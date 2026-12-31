@@ -12,6 +12,7 @@ import androidx.fragment.app.Fragment
 import androidx.fragment.app.viewModels
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.openwatt.droid.databinding.FragmentDevicesBinding
+import com.openwatt.droid.model.ValueFormatter
 import com.openwatt.droid.ui.ElementHistorySheet
 import com.openwatt.droid.ui.adapters.DeviceListAdapter
 import com.openwatt.droid.viewmodel.DevicesViewModel
@@ -100,6 +101,32 @@ class DevicesFragment : Fragment() {
             } else {
                 binding.errorState.visibility = View.GONE
             }
+        }
+
+        viewModel.failedWrite.observe(viewLifecycleOwner) { failed ->
+            if (failed == null) return@observe
+            viewModel.failureShown()
+            // Nothing the node reports has changed, so the list would not redraw,
+            // and a switch the user flipped would stay flipped.
+            adapter.notifyDataSetChanged()
+            val value = when (val reported = failed.reported) {
+                null -> null
+                true -> "on"
+                false -> "off"
+                else -> ValueFormatter.format(reported, "default", failed.unit)
+            }
+            val message = if (failed.refused) {
+                "${failed.path}: ${failed.reason}\n\n" +
+                    (value?.let { "It still reports $it." } ?: "It reports no value.")
+            } else {
+                "${failed.path}: ${failed.reason}\n\nThe node may have made the change. " +
+                    (value?.let { "It last reported $it." } ?: "It has reported no value.")
+            }
+            AlertDialog.Builder(requireContext())
+                .setTitle(if (failed.refused) "Not changed" else "Not confirmed")
+                .setMessage(message)
+                .setPositiveButton("OK", null)
+                .show()
         }
     }
 

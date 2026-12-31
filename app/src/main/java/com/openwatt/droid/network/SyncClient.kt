@@ -315,14 +315,14 @@ class SyncClient(private val server: Server) {
         model.handleClose()
         _connected.postValue(false)
         synchronized(lock) {
-            pending.values.forEach { it.onError("client shutdown") }
+            pending.values.forEach { it.lost("client shutdown") }
             pending.clear()
         }
     }
 
-    private fun sendJson(socket: WebSocket, msg: Map<String, Any?>) {
+    /** Returns false when the socket did not take the frame, as when it is closing. */
+    private fun sendJson(socket: WebSocket, msg: Map<String, Any?>): Boolean =
         socket.send(gson.toJson(msg))
-    }
 
     /** Send a frame if the socket is open. Returns false when it isn't. */
     internal fun sendRaw(msg: Map<String, Any?>): Boolean {
@@ -331,27 +331,41 @@ class SyncClient(private val server: Server) {
         return true
     }
 
+    /** The node answered a request with an error, so it did not act on it. */
+    class RequestRefused(message: String) : IOException(message)
+
+    /** A request that never left, for want of a connection. */
+    class RequestNotSent(message: String) : IOException(message)
+
     /**
      * Send a seq-correlated request and await its reply frame. Used by the
      * model plane (acked by `res`/`err`) and other generic requests.
      * [timeoutMs] <= 0 waits indefinitely (a disconnect still fails it).
+     *
+     * A failure is [RequestRefused] or [RequestNotSent] when the node certainly
+     * did not act. Any other failure came after the request was sent, with no
+     * answer, so the node may have acted on it.
      */
     internal suspend fun request(
         msg: Map<String, Any?>,
         timeoutMs: Long = 10_000,
         onSamples: ((JsonObject) -> Unit)? = null,
     ): Result<JsonObject> {
-        val socket = ws ?: return Result.failure(IOException("sync socket not connected"))
+        val socket = ws ?: return Result.failure(RequestNotSent("sync socket not connected"))
         val seq = seqCounter.getAndIncrement()
         val deferred = CompletableDeferred<Result<JsonObject>>()
         synchronized(lock) {
             pending[seq] = PendingRequest(
                 onReply = { json -> deferred.complete(Result.success(json)) },
-                onError = { text -> deferred.complete(Result.failure(IOException(text))) },
+                onError = { text -> deferred.complete(Result.failure(RequestRefused(text))) },
                 onSamples = onSamples,
+                onLost = { text -> deferred.complete(Result.failure(IOException(text))) },
             )
         }
-        sendJson(socket, msg + ("seq" to seq))
+        if (!sendJson(socket, msg + ("seq" to seq))) {
+            synchronized(lock) { pending.remove(seq) }
+            return Result.failure(RequestNotSent("sync socket is closing"))
+        }
         if (timeoutMs <= 0) return deferred.await()
         return withTimeoutOrNull(timeoutMs) { deferred.await() } ?: run {
             synchronized(lock) { pending.remove(seq) }
@@ -533,7 +547,7 @@ class SyncClient(private val server: Server) {
             sentPatterns.clear()
             store.clear()
             model.handleClose()
-            pending.values.forEach { it.onError("disconnected") }
+            pending.values.forEach { it.lost("disconnected") }
             pending.clear()
             reconnectJob = scope.launch {
                 while (true) {
@@ -657,9 +671,14 @@ class SyncClient(private val server: Server) {
 
     private class PendingRequest(
         val onReply: (JsonObject) -> Unit,
+        /** The node's own error. */
         val onError: (String) -> Unit,
         val onSamples: ((JsonObject) -> Unit)? = null,
-    )
+        /** The connection went before an answer came. Defaults to [onError]. */
+        val onLost: ((String) -> Unit)? = null,
+    ) {
+        fun lost(text: String) = (onLost ?: onError)(text)
+    }
 
     private class NameEntry(val name: String, val type: String)
 

@@ -44,6 +44,27 @@ class DevicesViewModel(application: Application) : AndroidViewModel(application)
     private val _error = MutableLiveData<String?>()
     val error: LiveData<String?> = _error
 
+    /**
+     * A write that did not succeed, with the value the element last reported.
+     * [refused] is false when the write was sent and no answer came, so the
+     * node may have applied it.
+     */
+    data class FailedWrite(
+        val path: String,
+        val reason: String,
+        val refused: Boolean,
+        val reported: Any?,
+        val unit: String?,
+    )
+
+    /** The last failed write, until the screen has shown it. */
+    private val _failedWrite = MutableLiveData<FailedWrite?>()
+    val failedWrite: LiveData<FailedWrite?> = _failedWrite
+
+    fun failureShown() {
+        _failedWrite.value = null
+    }
+
     private var serverId: String? = null
     private var syncClient: SyncClient? = null
     private var listPollingJob: Job? = null
@@ -282,9 +303,17 @@ class DevicesViewModel(application: Application) : AndroidViewModel(application)
             client.model.setValue(fullPath, newValue).onSuccess { applied ->
                 deviceManager.updateValues(mapOf(fullPath to mapOf("value" to applied)))
                 _devices.value = deviceManager.getAll()
-            }.onFailure {
-                // Revert UI to actual state
+            }.onFailure { e ->
+                // Revert UI to actual state, and say why. The write is not sent again.
                 _devices.value = deviceManager.getAll()
+                val device = deviceManager.get(deviceId)
+                _failedWrite.value = FailedWrite(
+                    path = fullPath,
+                    reason = e.message?.takeIf { it.isNotBlank() } ?: "no reason given",
+                    refused = e is SyncClient.RequestRefused || e is SyncClient.RequestNotSent,
+                    reported = device?.getValue(elementPath),
+                    unit = device?.getUnit(elementPath) ?: device?.getElementUnit(elementPath),
+                )
             }
         }
     }
