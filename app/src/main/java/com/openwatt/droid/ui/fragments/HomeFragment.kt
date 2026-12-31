@@ -98,6 +98,10 @@ class HomeFragment : Fragment() {
             }
         }
 
+        viewModel.appliedOtherwise.observe(viewLifecycleOwner) { count ->
+            if (count > 0) adapter.notifyDataSetChanged()
+        }
+
         viewModel.failedSwitch.observe(viewLifecycleOwner) { failed ->
             if (failed == null) return@observe
             viewModel.failureShown()

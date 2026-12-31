@@ -40,7 +40,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 /**
  * Drives the real Home screen against a stand-in node with one device, `kettle`,
  * whose `socket` switch the node reports as on, unless [reportsState] is false.
- * The node refuses a change, accepts it, or takes it and says nothing.
+ * The node refuses a change, accepts it, accepts it but keeps the switch on,
+ * or takes it and says nothing.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -89,6 +90,7 @@ class RefusedSwitchTest {
                 "set" -> when (answer) {
                     "refuse" -> send(mapOf("kind" to "err", "seq" to seq, "code" to "denied", "text" to REASON))
                     "accept" -> send(mapOf("kind" to "res", "seq" to seq, "value" to frame.get("value").asBoolean))
+                    "keep" -> send(mapOf("kind" to "res", "seq" to seq, "value" to true))
                     else -> false
                 }
                 else -> send(mapOf("kind" to "res", "seq" to seq))
@@ -222,6 +224,21 @@ class RefusedSwitchTest {
         toggle()!!.performClick()
         pumpUntil("the second write") { writes().size == 2 }
         assertEquals(listOf("false", "true"), writes())
+    }
+
+    @Test
+    fun `a switch the node accepts but keeps on goes back to on without a message`() {
+        answer = "keep"
+        openHome()
+
+        toggle()!!.performClick()
+        pumpUntil("the write") { writes().isNotEmpty() }
+        pumpUntil("the switch, back on") { toggle()?.isChecked == true }
+        // Longer than the app waits for an answer, so a missed answer would show.
+        pump(12_000)
+        assertEquals(listOf("false"), writes())
+        assertEquals(true, toggle()!!.isChecked)
+        assertNull(ShadowAlertDialog.getLatestAlertDialog())
     }
 
     @Test

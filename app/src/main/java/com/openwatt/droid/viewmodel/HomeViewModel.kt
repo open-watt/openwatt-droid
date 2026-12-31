@@ -69,6 +69,14 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         _failedSwitch.value = null
     }
 
+    /**
+     * Counts the accepted switch changes where the node applied another state
+     * than the one asked for. The switch then shows the tap, not the node's
+     * state, and the grid has to be drawn again.
+     */
+    private val _appliedOtherwise = MutableLiveData(0)
+    val appliedOtherwise: LiveData<Int> = _appliedOtherwise
+
     private val _energyFlowState = MutableLiveData<EnergyFlowState?>(null)
     val energyFlowState: LiveData<EnergyFlowState?> = _energyFlowState
 
@@ -321,9 +329,14 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             client.model.setValue(fullPath, newValue).onSuccess { applied ->
                 // `res` carries the applied value; the feed echoes it too, but
-                // fold it in now so the toggle doesn't visibly lag.
-                deviceManager.updateValues(mapOf(fullPath to mapOf("value" to applied)))
+                // fold it in now so the toggle doesn't visibly lag. The node may
+                // have reported again since it answered; show what it says now.
+                val reading = client.model.getReading(fullPath)
+                val entry = reading?.let { mapOf("value" to it.first, "unit" to it.second) } ?: mapOf("value" to applied)
+                deviceManager.updateValues(mapOf(fullPath to entry))
                 _switches.value = buildSwitchList()
+                val current = if (reading != null) reading.first else applied
+                if (current != newValue) _appliedOtherwise.value = (_appliedOtherwise.value ?: 0) + 1
             }.onFailure { e ->
                 // Revert UI to actual state, and say why. The write is not sent again.
                 val switches = buildSwitchList()
