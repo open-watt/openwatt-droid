@@ -54,6 +54,21 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val _error = MutableLiveData<String?>()
     val error: LiveData<String?> = _error
 
+    /**
+     * A switch change that did not succeed, with the state the switch last
+     * reported. [refused] is false when the change was sent and no answer
+     * came, so the node may have applied it.
+     */
+    data class FailedSwitch(val name: String, val reason: String, val refused: Boolean, val isOn: Boolean?)
+
+    /** The last failed switch change, until the screen has shown it. */
+    private val _failedSwitch = MutableLiveData<FailedSwitch?>()
+    val failedSwitch: LiveData<FailedSwitch?> = _failedSwitch
+
+    fun failureShown() {
+        _failedSwitch.value = null
+    }
+
     private val _energyFlowState = MutableLiveData<EnergyFlowState?>(null)
     val energyFlowState: LiveData<EnergyFlowState?> = _energyFlowState
 
@@ -309,9 +324,19 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 // fold it in now so the toggle doesn't visibly lag.
                 deviceManager.updateValues(mapOf(fullPath to mapOf("value" to applied)))
                 _switches.value = buildSwitchList()
-            }.onFailure {
-                // Revert UI to actual state
-                _switches.value = buildSwitchList()
+            }.onFailure { e ->
+                // Revert UI to actual state, and say why. The write is not sent again.
+                val switches = buildSwitchList()
+                _switches.value = switches
+                val switch = switches.firstOrNull { it.deviceId == deviceId && it.switchPath == switchPath }
+                // The grid draws a switch that has reported nothing as off. Here that is not known.
+                val reported = deviceManager.get(deviceId)?.getValue("$switchPath.switch")
+                _failedSwitch.value = FailedSwitch(
+                    name = switch?.let { "${it.deviceName}, ${it.displayName}" } ?: fullPath,
+                    reason = e.message?.takeIf { it.isNotBlank() } ?: "no reason given",
+                    refused = e is SyncClient.RequestRefused || e is SyncClient.RequestNotSent,
+                    isOn = reported?.let { it == true || it == "on" },
+                )
             }
         }
     }

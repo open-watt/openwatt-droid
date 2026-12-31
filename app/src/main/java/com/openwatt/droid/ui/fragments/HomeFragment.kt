@@ -1,5 +1,6 @@
 package com.openwatt.droid.ui.fragments
 
+import android.app.AlertDialog
 import android.graphics.Typeface
 import android.os.Bundle
 import android.view.Gravity
@@ -95,6 +96,31 @@ class HomeFragment : Fragment() {
             } else {
                 binding.switchesError.visibility = View.GONE
             }
+        }
+
+        viewModel.failedSwitch.observe(viewLifecycleOwner) { failed ->
+            if (failed == null) return@observe
+            viewModel.failureShown()
+            // Nothing the node reports has changed, so the grid would not redraw,
+            // and the switch the user flipped would stay flipped.
+            adapter.notifyDataSetChanged()
+            val state = when (failed.isOn) {
+                true -> "on"
+                false -> "off"
+                null -> null
+            }
+            val message = if (failed.refused) {
+                "${failed.name}: ${failed.reason}\n\n" +
+                    (state?.let { "It is still $it." } ?: "Its state is not known.")
+            } else {
+                "${failed.name}: ${failed.reason}\n\nThe node may have made the change. " +
+                    (state?.let { "It last reported $it." } ?: "It has reported no state.")
+            }
+            AlertDialog.Builder(requireContext())
+                .setTitle(if (failed.refused) "Not changed" else "Not confirmed")
+                .setMessage(message)
+                .setPositiveButton("OK", null)
+                .show()
         }
 
         viewModel.energyFlowState.observe(viewLifecycleOwner) { flowState ->
