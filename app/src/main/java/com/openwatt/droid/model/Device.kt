@@ -121,7 +121,12 @@ class Device(
     fun getAge(path: String): Double? = ages[path]
 
     /** Get sampling mode for an element from structure */
-    fun getElementMode(path: String): String? {
+    fun getElementMode(path: String): String? = elementMeta(path)?.mode
+
+    /** The unit the structure gives an element, for when its value carries none. */
+    fun getElementUnit(path: String): String? = elementMeta(path)?.unit
+
+    private fun elementMeta(path: String): ElementMeta? {
         val parts = path.split(".")
         if (parts.size < 2) return null
 
@@ -134,7 +139,7 @@ class Device(
             if (index < compParts.size - 1) {
                 comp = next.components
             } else {
-                return next.elements[elemId]?.mode
+                return next.elements[elemId]
             }
         }
         return null
