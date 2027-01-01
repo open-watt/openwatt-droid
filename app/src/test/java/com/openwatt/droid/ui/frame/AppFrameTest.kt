@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.os.Looper
 import android.view.View
+import android.view.ViewGroup
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
@@ -16,6 +18,8 @@ import com.openwatt.droid.theme.FaceDrawable
 import com.openwatt.droid.theme.Skin
 import com.openwatt.droid.theme.ThemeStore
 import com.openwatt.droid.ui.DashboardActivity
+import com.openwatt.droid.ui.devices.DeviceFacts
+import com.openwatt.droid.ui.devices.DevicesView
 import com.openwatt.droid.ui.fragments.DevicesFragment
 import com.openwatt.droid.ui.fragments.HomeFragment
 import okhttp3.mockwebserver.Dispatcher
@@ -295,5 +299,92 @@ class AppFrameTest {
         assertEquals("colours:volt", again.focused())
         assertTrue(again.colourSwatches.getValue("volt").isFocused)
         again.dismiss()
+    }
+
+    @Test
+    fun `an open device offers the way back in the bar, and stays open when the activity is built again`() {
+        val list = """{"lamp":{"components":{"relay":{"template":"Switch","elements":{"switch":{"name":"Switch","access":"rw"}}}}},""" +
+            """"probe":{"components":{"air":{"template":"Sensor","elements":{"temperature":{"name":"Temperature","unit":"degC"}}}}}}"""
+        node.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                if (request.path == "/api/list") MockResponse().setBody(list) else MockResponse().setResponseCode(404)
+        }
+        node.start()
+        val server = ServerRepository(context).addServer("Garage", node.hostName, node.port)
+        serverId = server.id
+
+        val intent = Intent(context, DashboardActivity::class.java).putExtra(DashboardActivity.EXTRA_SERVER_ID, server.id)
+        val controller = Robolectric.buildActivity(DashboardActivity::class.java, intent).setup()
+        var frame = controller.get().findViewById<AppFrame>(R.id.frame)
+        fun tagged(tag: String): View? = frame.findViewWithTag(tag)
+        fun waitFor(what: String, done: () -> Boolean) {
+            val end = System.currentTimeMillis() + 30_000
+            while (!done()) {
+                assertTrue("timed out waiting for $what", System.currentTimeMillis() < end)
+                pump()
+            }
+        }
+
+        frame.link("devices")!!.performClick()
+        waitFor("the lamp's tile") { tagged("tile:lamp") != null }
+        assertEquals(View.GONE, frame.backButton.visibility)
+
+        // Opening a device on a phone covers the list, so the bar offers the way back.
+        tagged("tile:lamp")!!.performClick()
+        pump()
+        assertEquals("lamp", (tagged("device-name") as TextView).text.toString())
+        assertEquals(View.VISIBLE, frame.backButton.visibility)
+        assertEquals("Back to Devices", frame.backButton.contentDescription)
+        assertEquals("Devices", frame.titleShown())
+
+        // The arrow in the bar goes back to the list.
+        frame.backButton.performClick()
+        pump()
+        assertNull(tagged("device-name"))
+        assertEquals(View.GONE, frame.backButton.visibility)
+
+        // So does the system's back, without leaving the app.
+        tagged("tile:lamp")!!.performClick()
+        pump()
+        assertNotNull(tagged("device-name"))
+        controller.get().onBackPressedDispatcher.onBackPressed()
+        pump()
+        assertNull(tagged("device-name"))
+        assertEquals(View.GONE, frame.backButton.visibility)
+        assertTrue(!controller.get().isFinishing)
+
+        // Built again, as when the phone is turned, the app is on the same device with the way back still offered.
+        tagged("tile:lamp")!!.performClick()
+        pump()
+        controller.recreate()
+        frame = controller.get().findViewById(R.id.frame)
+        assertEquals("Devices", frame.titleShown())
+        waitFor("the lamp, open again") { tagged("device-name") != null }
+        assertEquals("lamp", (tagged("device-name") as TextView).text.toString())
+        assertEquals(View.VISIBLE, frame.backButton.visibility)
+
+        // So are the kind and the words the list was narrowed by, though the page is put back before its list comes.
+        frame.backButton.performClick()
+        pump()
+        val kind = (DeviceFacts.KINDS.map { it.first }).first { tagged("chip:$it") != null }
+        tagged("chip:$kind")!!.performClick()
+        val search = generateSequence(listOf<View>(frame)) { level ->
+            level.flatMap { if (it is ViewGroup) (0 until it.childCount).map(it::getChildAt) else emptyList() }.ifEmpty { null }
+        }.flatten().filterIsInstance<EditText>().first()
+        search.setText("lam")
+        pump()
+        controller.recreate()
+        frame = controller.get().findViewById(R.id.frame)
+        waitFor("the lamp's tile, after the second rebuild") { tagged("tile:lamp") != null }
+        val page = generateSequence(tagged("tile:lamp")!!.parent) { it.parent }.filterIsInstance<DevicesView>().first()
+        assertEquals(kind, page.filter)
+        assertEquals("lam", page.query)
+        assertTrue(tagged("chip:$kind")!!.isSelected)
+
+        // Another page has nothing open, so the offer goes.
+        frame.link("home")!!.performClick()
+        pump()
+        assertEquals("Home", frame.titleShown())
+        assertEquals(View.GONE, frame.backButton.visibility)
     }
 }

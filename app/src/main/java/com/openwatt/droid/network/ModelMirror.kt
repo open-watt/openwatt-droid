@@ -43,6 +43,8 @@ class ModelMirror internal constructor(private val sync: SyncClient) {
         @Volatile var unit: String,
         @Volatile var time: Long,
         @Volatile var lost: Long,
+        /** Which attach of the socket this node was added over: the mirror starts a new one each time it forgets its nodes. */
+        val session: Int = 0,
     ) {
         val isDevice: Boolean get() = cls == "device"
     }
@@ -273,7 +275,11 @@ class ModelMirror internal constructor(private val sync: SyncClient) {
         scheduleChange()
     }
 
+    /** Counts the times the mirror has started over, so a node says which connection it came over. */
+    private var session = 0
+
     private fun resetStateLocked() {
+        session++
         dirty.clear()
         hello = null
         formats.clear()
@@ -371,6 +377,7 @@ class ModelMirror internal constructor(private val sync: SyncClient) {
                 unit = carried?.second?.takeIf { it.isNotEmpty() } ?: existing?.unit ?: "",
                 time = json.get("t")?.takeIf { !it.isJsonNull }?.asLong ?: existing?.time ?: 0,
                 lost = existing?.lost ?: 0,
+                session = session,
             )
             nodes[handle] = node
             byPath[node.path] = node

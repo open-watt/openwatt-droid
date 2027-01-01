@@ -23,6 +23,7 @@ import com.openwatt.droid.theme.Skin
 import com.openwatt.droid.theme.ThemeStore
 import com.openwatt.droid.ui.frame.AppFrame
 import com.openwatt.droid.ui.frame.AppearanceSheet
+import com.openwatt.droid.ui.frame.FrameHost
 import com.openwatt.droid.ui.fragments.ConfigBrowserFragment
 import com.openwatt.droid.ui.fragments.DevicesFragment
 import com.openwatt.droid.ui.fragments.EnergyFragment
@@ -37,7 +38,7 @@ import kotlinx.coroutines.launch
  * The app's frame round its four pages: Home, Devices, Energy and Config.
  * The frame and how it looks follow the web client's redesign.
  */
-class DashboardActivity : AppCompatActivity() {
+class DashboardActivity : AppCompatActivity(), FrameHost {
     private lateinit var binding: ActivityDashboardBinding
     private val viewModel: DashboardViewModel by viewModels()
     private var currentServerId: String? = null
@@ -126,6 +127,8 @@ class DashboardActivity : AppCompatActivity() {
             isAppearanceLightNavigationBars = !theme.dark
         }
     }
+
+    override fun setBack(label: String?) = binding.frame.setBack(label)
 
     private fun showAppearance(focus: String? = null) {
         appearance?.dismiss()

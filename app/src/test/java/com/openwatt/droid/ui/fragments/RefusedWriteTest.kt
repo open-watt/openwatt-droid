@@ -4,7 +4,6 @@ import android.app.AlertDialog
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
-import android.widget.CompoundButton
 import android.widget.EditText
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
@@ -16,8 +15,11 @@ import com.google.gson.JsonParser
 import com.openwatt.droid.R
 import com.openwatt.droid.model.Server
 import com.openwatt.droid.model.ValueFormatter
+import com.openwatt.droid.network.ModelMirror
 import com.openwatt.droid.network.SyncClientManager
 import com.openwatt.droid.repository.ServerRepository
+import com.openwatt.droid.theme.ThemedToggle
+import com.openwatt.droid.viewmodel.DevicesViewModel
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -73,6 +75,16 @@ class RefusedWriteTest {
     /** The state of the car's switch on the node, which it reports whenever it is asked. */
     private var socketOn = true
     private var acksClose = true
+
+    /** True while the node takes no connection. */
+    private var down = false
+
+    /** True while the node, asked for the car, names its switch but keeps the switch's state to itself. */
+    private var holdsSwitch = false
+
+    /** Sends what the node last held back. */
+    @Volatile
+    private var release: (() -> Unit)? = null
     private val socketFrames = CopyOnWriteArrayList<JsonObject>()
     private lateinit var server: Server
 
@@ -103,12 +115,30 @@ class RefusedWriteTest {
                                 "class" to "element", "access" to "read", "v" to 16,
                             ),
                         )
-                        send(
-                            mapOf(
-                                "kind" to "add", "h" to 4, "path" to "device:car.socket.switch",
-                                "class" to "element", "access" to "read_write", "v" to socketOn,
-                            ),
-                        )
+                        val reportSwitch = {
+                            send(
+                                mapOf(
+                                    "kind" to "add", "h" to 4, "path" to "device:car.socket.switch",
+                                    "class" to "element", "access" to "read_write", "v" to socketOn,
+                                ),
+                            )
+                            Unit
+                        }
+                        if (holdsSwitch) {
+                            // The switch is named with no value; its state follows only when released.
+                            send(
+                                mapOf(
+                                    "kind" to "add", "h" to 4, "path" to "device:car.socket.switch",
+                                    "class" to "element", "access" to "read_write",
+                                ),
+                            )
+                            release = {
+                                send(mapOf("kind" to "val", "h" to 4, "s" to listOf(listOf(System.currentTimeMillis(), socketOn))))
+                                Unit
+                            }
+                        } else {
+                            reportSwitch()
+                        }
                     }
                     send(mapOf("kind" to "res", "seq" to seq))
                 }
@@ -171,7 +201,7 @@ class RefusedWriteTest {
     fun startNode() {
         node.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
-                "/sync" -> MockResponse().withWebSocketUpgrade(socket)
+                "/sync" -> if (down) MockResponse().setResponseCode(503) else MockResponse().withWebSocketUpgrade(socket)
                 "/api/health" -> MockResponse().setResponseCode(200)
                 "/api/list" -> MockResponse().setBody(Gson().toJson(deviceList))
                 else -> MockResponse().setResponseCode(404)
@@ -215,40 +245,42 @@ class RefusedWriteTest {
         listOf(v) + if (v is ViewGroup) (0 until v.childCount).flatMap { all(v.getChildAt(it)) } else emptyList()
 
     private lateinit var screen: View
+    private lateinit var page: DevicesFragment
 
-    /** Every view of the screen, after giving the list room to draw its cards. */
+    /** Every view of the screen, laid out as on an upright phone, where an open device covers the list. */
     private fun views(): List<View> {
-        val list = screen.findViewById<View>(R.id.devices_recycler)
-        list.measure(
-            View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+        screen.measure(
+            View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(4000, View.MeasureSpec.EXACTLY),
         )
-        list.layout(0, 0, 1080, 4000)
+        screen.layout(0, 0, 400, 4000)
         return all(screen)
     }
 
     private fun texts() = views().filterIsInstance<TextView>().map { it.text.toString() }.filter { it.isNotEmpty() }
 
-    /** The setpoint's tile: its label, then its value. */
-    private fun tile(): ViewGroup? =
-        views().filterIsInstance<TextView>().firstOrNull { it.text.toString().endsWith("Setpoint") }?.parent as? ViewGroup
+    /** The setpoint's row among the car's readings: its label, then its value. */
+    private fun tile(): ViewGroup? = views().firstOrNull { it.tag == "row:charge.setpoint" } as? ViewGroup
 
     private fun tileTexts() = tile()?.let { all(it) }.orEmpty().filterIsInstance<TextView>().map { it.text.toString() }
 
-    private fun toggle() = views().filterIsInstance<CompoundButton>().singleOrNull()
+    /** The switch on the car's own page. The one on its tile in the list is covered. */
+    private fun toggle() = views().filterIsInstance<ThemedToggle>().singleOrNull { it.contentDescription == "Socket" }
 
-    /** Open the Devices screen and the car's card, and wait for what the node reports. */
+    /** Open the Devices screen, the car, and the readings of its `charge` part, and wait for what the node reports. */
     private fun openCar() {
         val activity = Robolectric.buildActivity(AppCompatActivity::class.java)
             .also { it.get().setTheme(R.style.Theme_OpenWattDroid) }.setup().get()
         val container = FragmentContainerView(activity).apply { id = View.generateViewId() }
         activity.setContentView(container)
-        val fragment = DevicesFragment.newInstance(server.id)
+        val fragment = DevicesFragment.newInstance(server.id).also { page = it }
         activity.supportFragmentManager.beginTransaction().replace(container.id, fragment).commitNow()
         screen = fragment.requireView()
 
-        pumpUntil("the device card") { views().any { it.id == R.id.card_header } }
-        views().first { it.id == R.id.card_header }.performClick()
+        pumpUntil("the car's tile") { views().any { it.tag == "tile:car" } }
+        views().first { it.tag == "tile:car" }.performClick()
+        pumpUntil("the car's readings") { views().any { it.tag == "group:charge" } }
+        views().first { it.tag == "group:charge" }.performClick()
         pumpUntil("the setpoint tile with its value") { tileTexts().size == 2 && tileTexts()[1] != "--" }
         pumpUntil("the switch, on") { toggle()?.isChecked == true }
     }
@@ -257,10 +289,11 @@ class RefusedWriteTest {
     fun `a refused write shows the node's reason and the value still reported`() {
         openCar()
 
-        // The device list still calls the setpoint writable, so the tile offers to edit it.
-        assertEquals("\u270E Setpoint", tileTexts()[0])
+        // The device list still calls the setpoint writable, so the row offers to change it.
+        assertEquals("Setpoint", tileTexts()[0])
         val reported = tileTexts()[1]
-        assertTrue("the tile shows $reported", reported.startsWith("16"))
+        assertTrue("the row shows $reported", reported.startsWith("16"))
+        assertEquals("Change Setpoint, now $reported", tile()!!.contentDescription.toString())
 
         tile()!!.performClick()
         pump()
@@ -465,6 +498,77 @@ class RefusedWriteTest {
     /** How many subscriptions the node had seen when the first write arrived. */
     private fun subscriptionsBeforeWrite() =
         socketFrames.takeWhile { kind(it) != "set" }.count { kind(it) == "sub" }
+
+    @Test
+    fun `while the node is out of reach the switch cannot be used, and it comes back with what the node then reports`() {
+        onWrite = "accept"
+        openCar()
+
+        // The node goes away and takes no new connection. The last state stays on show, and a press sends nothing.
+        down = true
+        connections.forEach { it.close(1001, "going away") }
+        pumpUntil("the switch, out of use") { toggle()?.isEnabled == false }
+        assertEquals(true, toggle()!!.isChecked)
+        toggle()!!.performClick()
+        pump(3000)
+        assertEquals(emptyList<JsonObject>(), writes())
+        assertEquals(false, toggle()!!.isEnabled)
+
+        // It comes back with the switch off, and is slow to say so: it names the switch with no state. The link
+        // is up, but the switch does not show what the node holds, so it cannot be pressed, and sends nothing.
+        socketOn = false
+        holdsSwitch = true
+        val asked = socketFrames.count { kind(it) == "sub" }
+        down = false
+        pumpUntil("the app to connect again and ask for the car", seconds = 30) { release != null && socketFrames.count { kind(it) == "sub" } > asked }
+        pump(2000)
+        assertEquals(false, toggle()!!.isEnabled)
+        toggle()!!.performClick()
+        pump(1000)
+        assertEquals(emptyList<JsonObject>(), writes())
+
+        // The node reports the switch's state: it shows off, can be used again, and a press asks for on.
+        holdsSwitch = false
+        release!!.invoke()
+        pumpUntil("the switch, in use again and off") { toggle()?.isEnabled == true && toggle()?.isChecked == false }
+        toggle()!!.performClick()
+        pumpUntil("the write") { writes().isNotEmpty() }
+        assertEquals(listOf("true"), writes().map { it.get("value").toString() })
+    }
+
+    @Test
+    fun `a reading from before the connection was made again cannot put the switch back in use`() {
+        onWrite = "accept"
+        openCar()
+        val model = SyncClientManager.get(server).model
+        val viewModel = ViewModelProvider(page)[DevicesViewModel::class.java]
+        val before = model.getNode("car.socket.switch")!!
+        assertEquals(true, before.value)
+        assertTrue(viewModel.isFresh("car", "socket.switch"))
+
+        // Let every notice of change already on its way be delivered, so the order of what follows is known.
+        pump(500)
+
+        // The mirror starts over, as it does when the connection is made again. A notice of change from
+        // before the break arrives late, carrying the old reading, and puts on back on the page.
+        model.handleClose()
+        val listeners = model.javaClass.getDeclaredField("listeners").apply { isAccessible = true }.get(model) as Iterable<*>
+        listeners.forEach { (it as ModelMirror.Listener).onChange(setOf(before)) }
+
+        // The node reports the switch off. Until that reaches the page it shows on while the node holds
+        // off, so the old reading must not vouch for the switch.
+        val report = """{"kind":"add","h":9,"path":"device:car.socket.switch","class":"element","access":"read_write","v":false}"""
+        model.handleFrame("add", JsonParser.parseString(report).asJsonObject)
+        assertEquals(false, model.getNode("car.socket.switch")!!.value)
+        assertEquals(false, viewModel.isFresh("car", "socket.switch"))
+
+        // The new report reaches the page: the switch shows off, can be used, and a press asks for on.
+        pumpUntil("the switch, off and in use") { toggle()?.isEnabled == true && toggle()?.isChecked == false }
+        assertTrue(viewModel.isFresh("car", "socket.switch"))
+        toggle()!!.performClick()
+        pumpUntil("the write") { writes().isNotEmpty() }
+        assertEquals(listOf("true"), writes().map { it.get("value").toString() })
+    }
 
     private companion object {
         const val REASON = "setpoint is read-only"
