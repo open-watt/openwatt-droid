@@ -226,6 +226,7 @@ class OpenWattClient {
             template = template,
             elements = elements,
             components = components,
+            name = json.get("name")?.takeIf { it.isJsonPrimitive }?.asString,
         )
     }
 

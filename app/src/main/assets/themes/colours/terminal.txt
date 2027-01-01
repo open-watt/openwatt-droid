@@ -1,0 +1,29 @@
+name Terminal
+light
+background #f6f6f2
+surface #fdfdfb
+text #14171a
+muted #626970
+line #c6c8c0
+accent #0b7a47
+on-accent #ffffff
+on #b57a00
+warning #964506
+solar #d99a00
+battery #0b7a47
+grid #4a6fe3
+heat #e8663f
+dark
+background #0b0e11
+surface #0f1317
+text #d5dbe2
+muted #7f8a97
+line #28313b
+accent #46d98a
+on-accent #04140b
+on #e8b93f
+warning #f2a154
+solar #c98a00
+battery #46d98a
+grid #6a8cf5
+heat #e8663f

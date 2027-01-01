@@ -1,0 +1,16 @@
+name Blocks
+font grotesque
+numbers bold
+radius 3
+control-radius 3
+border 0
+gap 4
+margin 13
+card box
+tabs filled
+toggle square
+slider bar
+segments filled
+chips square
+selected fill
+fill by-kind

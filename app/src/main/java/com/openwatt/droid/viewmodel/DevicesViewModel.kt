@@ -24,9 +24,9 @@ import kotlinx.coroutines.launch
  * Device *structure* still comes from `POST /api/list` on a slow refresh —
  * the model plane's `add` frames carry no component templates (which drive
  * archetype/Switch/DeviceInfo detection), and removal is only visible through
- * a re-list. *Values* ride live model-plane subscriptions: a collapsed card
- * holds one narrow `device:<summary-path>` pattern per summary metric, an
- * expanded card swaps them for a single `device:<id>.**`. Static identity
+ * a re-list. *Values* ride live model-plane subscriptions: every device
+ * holds one narrow pattern for each thing its tile shows, and the device that
+ * is open swaps them for a single `device:<id>.**`. Static identity
  * (info elements) is read via one-shot fetches, re-read on every sync attach
  * because a one-shot served nothing if the socket was down at mount.
  */
@@ -50,6 +50,8 @@ class DevicesViewModel(application: Application) : AndroidViewModel(application)
      * node may have applied it.
      */
     data class FailedWrite(
+        val deviceId: String,
+        val elementPath: String,
         val path: String,
         val reason: String,
         val refused: Boolean,
@@ -57,12 +59,14 @@ class DevicesViewModel(application: Application) : AndroidViewModel(application)
         val unit: String?,
     )
 
-    /** The last failed write, until the screen has shown it. */
-    private val _failedWrite = MutableLiveData<FailedWrite?>()
-    val failedWrite: LiveData<FailedWrite?> = _failedWrite
+    /** The writes that failed, by path: each until it is put away or the same value is written again. */
+    private val failed = LinkedHashMap<String, FailedWrite>()
+    private val _failedWrites = MutableLiveData<List<FailedWrite>>(emptyList())
+    val failedWrites: LiveData<List<FailedWrite>> = _failedWrites
 
-    fun failureShown() {
-        _failedWrite.value = null
+    /** The failure of the write to [path] was put away. */
+    fun failureShown(path: String) {
+        if (failed.remove(path) != null) _failedWrites.value = failed.values.toList()
     }
 
     /**
@@ -72,6 +76,40 @@ class DevicesViewModel(application: Application) : AndroidViewModel(application)
      */
     private val _appliedOtherwise = MutableLiveData(0)
     val appliedOtherwise: LiveData<Int> = _appliedOtherwise
+
+    /** False while the live connection to the node is down, so what is shown is the last readings. */
+    private val _reachable = MutableLiveData(true)
+    val reachable: LiveData<Boolean> = _reachable
+
+    /** The device whose every reading is wanted, if one is open. */
+    private var openId: String? = null
+
+    /** The writes sent and not yet answered, by full path. */
+    private val pending = mutableSetOf<String>()
+
+    /**
+     * For each element, which connection the reading last copied into the
+     * devices here came over. It is kept by the same step that copies the
+     * reading, and only for a reading that has a value. The mirror starts a
+     * new session each time the connection is made or lost, and each of its
+     * nodes says which one it was added over. A reading copied from an earlier
+     * connection, however late it arrives, carries that earlier session.
+     */
+    private val shown = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    /**
+     * True when the state shown for this element was copied over the same
+     * connection as the node the mirror holds for it now, and that node has a
+     * value: the node reported it over the connection as it is now.
+     */
+    fun isFresh(deviceId: String, elementPath: String): Boolean {
+        val path = "$deviceId.$elementPath"
+        val held = syncClient?.model?.getNode(path) ?: return false
+        return shown[path] == held.session && held.value != null
+    }
+
+    /** True while a write to this element is waiting for the node's answer. */
+    fun isPending(deviceId: String, elementPath: String) = "$deviceId.$elementPath" in pending
 
     private var serverId: String? = null
     private var syncClient: SyncClient? = null
@@ -87,11 +125,13 @@ class DevicesViewModel(application: Application) : AndroidViewModel(application)
 
     private val mirrorListener = object : ModelMirror.Listener {
         override fun onChange(dirty: Set<ModelMirror.Node>) {
-            val entries = dirty
-                .filter { it.ns == "device" && !it.isDevice }
-                .associate { it.path to mapOf("value" to it.value, "unit" to it.unit) }
+            val nodes = dirty.filter { it.ns == "device" && !it.isDevice }
+            val entries = nodes.associate { it.path to mapOf("value" to it.value, "unit" to it.unit) }
             if (entries.isEmpty()) return
             deviceManager.updateValues(entries)
+            for (node in nodes) {
+                if (entries.getValue(node.path)["value"] != null) shown[node.path] = node.session else shown.remove(node.path)
+            }
             scheduleRefresh()
         }
     }
@@ -104,6 +144,9 @@ class DevicesViewModel(application: Application) : AndroidViewModel(application)
     private val connectedObserver = Observer<Boolean> { connected ->
         val was = lastConnected
         lastConnected = connected
+        // No reading shown outlives the connection it came over.
+        if (!connected) shown.clear()
+        _reachable.value = connected
         if (was == false && connected && attached) {
             viewModelScope.launch { fetchStaticInfo() }
         }
@@ -139,6 +182,7 @@ class DevicesViewModel(application: Application) : AndroidViewModel(application)
                     fetchStaticInfo()
                     reconcileSubscriptions()
                     _devices.value = deviceManager.getAll()
+                    readConstants()
                     startListPolling()
                 }.onFailure { e ->
                     _error.value = e.message ?: "Failed to load devices"
@@ -177,10 +221,11 @@ class DevicesViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /**
-     * Diff the wanted pattern set against the held one. Collapsed cards hold
-     * one narrow pattern per summary path; an expanded card holds a single
-     * `device:<id>.**` (which subsumes them — and every surviving pattern is
-     * re-walked on unsub, so the narrow ones are dropped while it's open).
+     * Diff the wanted pattern set against the held one. A device holds one
+     * narrow pattern for each thing its tile shows: its summary and the state
+     * of its switches. The open device holds a single `device:<id>.**` (which
+     * subsumes them — and every surviving pattern is re-walked on unsub, so
+     * the narrow ones are dropped while it's open).
      * The mirror batches the resulting sub/unsub into one frame each way.
      */
     private fun reconcileSubscriptions() {
@@ -188,10 +233,11 @@ class DevicesViewModel(application: Application) : AndroidViewModel(application)
         if (!attached) return
         val wanted = mutableSetOf<String>()
         for (device in deviceManager.getAll()) {
-            if (device.expanded) {
+            if (device.id == openId) {
                 wanted.add("device:${device.id}.**")
             } else {
                 device.getSummaryPaths().forEach { wanted.add("device:$it") }
+                device.getSwitchComponents().forEach { wanted.add("device:${device.id}.${it.path}.switch") }
             }
         }
 
@@ -273,33 +319,28 @@ class DevicesViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    /** Toggle a device's expanded state */
-    fun toggleExpanded(deviceId: String) {
-        val device = deviceManager.get(deviceId) ?: return
-        device.expanded = !device.expanded
-
-        // Paint immediately from the known structure; the burst from the
-        // swapped subscription fills values in as it lands.
-        _devices.value = deviceManager.getAll()
+    /** Ask for every reading of one device, or of none. */
+    fun open(deviceId: String?) {
+        if (openId == deviceId) return
+        openId = deviceId
         reconcileSubscriptions()
-
-        if (device.expanded) {
-            // Constant/config elements are excluded from the live feed set;
-            // read them once per expand.
-            viewModelScope.launch {
-                val paths = device.getConstantPaths()
-                if (paths.isNotEmpty()) {
-                    syncClient?.model?.fetch(paths.map { "device:$it" })
-                    applyMirrorValues(paths)
-                    _devices.value = deviceManager.getAll()
-                }
-            }
-        }
+        readConstants()
     }
 
-    /** Toggle a switch on/off via the model plane's element write. */
-    fun toggleSwitch(deviceId: String, switchPath: String, currentValue: Boolean) {
-        setValue(deviceId, "$switchPath.switch", !currentValue)
+    /**
+     * Constant/config elements are excluded from the live feed set; read them
+     * once each time a device is opened.
+     */
+    private fun readConstants() {
+        val device = openId?.let { deviceManager.get(it) } ?: return
+        viewModelScope.launch {
+            val paths = device.getConstantPaths()
+            if (paths.isNotEmpty()) {
+                syncClient?.model?.fetch(paths.map { "device:$it" })
+                applyMirrorValues(paths)
+                _devices.value = deviceManager.getAll()
+            }
+        }
     }
 
     /** Set an element value; `res` carries the applied value, no read-back. */
@@ -307,8 +348,12 @@ class DevicesViewModel(application: Application) : AndroidViewModel(application)
         val client = syncClient ?: return
         val fullPath = "$deviceId.$elementPath"
 
+        pending.add(fullPath)
+        failureShown(fullPath)
         viewModelScope.launch {
-            client.model.setValue(fullPath, newValue).onSuccess { applied ->
+            val answer = client.model.setValue(fullPath, newValue)
+            pending.remove(fullPath)
+            answer.onSuccess { applied ->
                 // The node may have reported again since it answered; show what it says now.
                 val reading = client.model.getReading(fullPath)
                 val entry = reading?.let { mapOf("value" to it.first, "unit" to it.second) } ?: mapOf("value" to applied)
@@ -317,16 +362,20 @@ class DevicesViewModel(application: Application) : AndroidViewModel(application)
                 val current = if (reading != null) reading.first else applied
                 if (current != newValue) _appliedOtherwise.value = (_appliedOtherwise.value ?: 0) + 1
             }.onFailure { e ->
-                // Revert UI to actual state, and say why. The write is not sent again.
-                _devices.value = deviceManager.getAll()
+                // Say why, then revert UI to actual state. The write is not sent again.
                 val device = deviceManager.get(deviceId)
-                _failedWrite.value = FailedWrite(
+                failed.remove(fullPath)
+                failed[fullPath] = FailedWrite(
+                    deviceId = deviceId,
+                    elementPath = elementPath,
                     path = fullPath,
                     reason = e.message?.takeIf { it.isNotBlank() } ?: "no reason given",
                     refused = e is SyncClient.RequestRefused || e is SyncClient.RequestNotSent,
                     reported = device?.getValue(elementPath),
                     unit = device?.getUnit(elementPath) ?: device?.getElementUnit(elementPath),
                 )
+                _failedWrites.value = failed.values.toList()
+                _devices.value = deviceManager.getAll()
             }
         }
     }

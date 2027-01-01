@@ -1,0 +1,17 @@
+name Paper
+font plain
+headings serif
+numbers bold
+label caps
+radius 0
+control-radius 2
+border 0
+gap 14
+margin 12
+card rule
+tabs underline
+toggle outline
+slider line
+segments boxed
+chips outline
+selected invert

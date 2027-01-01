@@ -1,0 +1,29 @@
+name Earth
+light
+background #eee7d6
+surface #faf6ec
+text #22302a
+muted #5e6959
+line #dcd2bb
+accent #2e6a4e
+on-accent #faf6ec
+on #e0a22a
+warning #884125
+solar #d39a1e
+battery #2e8a5e
+grid #5372c4
+heat #c9603c
+dark
+background #101611
+surface #18201a
+text #ebe5d5
+muted #98a391
+line #2b372e
+accent #86c9a2
+on-accent #0f1711
+on #e9b44c
+warning #eda283
+solar #d9a43a
+battery #58b987
+grid #8aa2ea
+heat #e08260

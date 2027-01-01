@@ -1,0 +1,16 @@
+name Glow
+font plain
+numbers light
+radius 18
+control-radius 11
+border 1
+gap 12
+margin 14
+card box
+shadow glow
+tabs pill
+toggle pill
+slider line
+segments inset
+chips pill
+selected tint

@@ -1,0 +1,15 @@
+name Volt
+font condensed
+numbers bold
+radius 22
+control-radius 999
+border 0
+gap 10
+margin 16
+card box
+tabs filled
+toggle pill
+slider bar
+segments filled
+chips pill
+selected fill

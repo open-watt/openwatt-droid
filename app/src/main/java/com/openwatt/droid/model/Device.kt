@@ -20,6 +20,8 @@ data class ComponentStructure(
     val template: String?,
     val elements: Map<String, ElementMeta>,
     val components: Map<String, ComponentStructure>,
+    /** The name the node gives the component, when it gives one. */
+    val name: String? = null,
 )
 
 /**
@@ -42,10 +44,6 @@ class Device(
     val units = mutableMapOf<String, String?>()
     val ages = mutableMapOf<String, Double>()
     val info = mutableMapOf<String, Any?>()
-    var expanded = false
-        set(value) {
-            if (field != value) { field = value; version++ }
-        }
 
     /** Increments on every mutation; lets adapters skip unchanged items. */
     var version = 0L
@@ -63,6 +61,9 @@ class Device(
     companion object {
         private val STALENESS_EXEMPT_MODES = setOf("manual", "on_demand", "config", "constant", "report")
         private val NO_POLL_MODES = setOf("constant", "config")
+
+        /** Where a device says whether it can be reached. */
+        const val ONLINE_PATH = "status.online"
     }
 
     /** Device type from DeviceInfo */
@@ -205,6 +206,14 @@ class Device(
         return archetype.stateMap[stateKey] ?: "unknown"
     }
 
+    /** Whether the device can be reached: `online`, `offline`, or `unknown` until it has said. */
+    fun getOnlineStatus(): String = when (val online = getValue(ONLINE_PATH)) {
+        null -> "unknown"
+        is Boolean -> if (online) "online" else "offline"
+        is Number -> if (online.toDouble() != 0.0) "online" else "offline"
+        else -> if (online.toString().isEmpty() || online.toString() == "false") "offline" else "online"
+    }
+
     /** Find all Switch components by template */
     fun getSwitchComponents(): List<SwitchInfo> {
         val switches = mutableListOf<SwitchInfo>()
@@ -238,9 +247,9 @@ class Device(
         return getSwitchComponents().map { "$id.${it.path}.type" }
     }
 
-    /** Get paths for summary display (fed live while the card is collapsed) */
+    /** Get paths for what a device's tile shows (fed live for every device) */
     fun getSummaryPaths(): List<String> {
-        val paths = mutableListOf<String>()
+        val paths = mutableListOf("$id.$ONLINE_PATH")
         for (metric in archetype.summary) {
             paths.add("$id.${metric.path}")
         }

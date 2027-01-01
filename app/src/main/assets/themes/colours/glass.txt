@@ -1,0 +1,31 @@
+name Glass
+light
+background #f8c4b8
+wash #ffd9a6 #f9b7c0 #adb9ff
+surface #ffffff75
+text #1d1b30
+muted #1d1b30b5
+line #ffffffb3
+accent #1d1b30
+on-accent #ffffff
+on #ffb400
+warning #5f2b20
+solar #b97b00
+battery #12845c
+grid #3d5fd0
+heat #e8663f
+dark
+background #241f47
+wash #1f2e61 #3c2254 #0b0e1d
+surface #ffffff14
+text #ffffff
+muted #ffffffb3
+line #ffffff24
+accent #ffffff
+on-accent #1d1b30
+on #ffc53d
+warning #ffbc99
+solar #f5b53c
+battery #4fe0a0
+grid #9db2ff
+heat #ff9a7a

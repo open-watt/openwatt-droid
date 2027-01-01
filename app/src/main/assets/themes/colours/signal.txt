@@ -1,0 +1,29 @@
+name Signal
+light
+background #e5e2da
+surface #f2f0e9
+text #1b1b19
+muted #66635a
+line #c5c1b5
+accent #ee4a15
+on-accent #1b1b19
+on #ee4a15
+warning #92360f
+solar #d99a00
+battery #1baf7a
+grid #4a6fe3
+heat #e8663f
+dark
+background #131314
+surface #1d1e1f
+text #eceae3
+muted #9a978d
+line #38393c
+accent #ff5a22
+on-accent #131314
+on #ff5a22
+warning #ff9a6e
+solar #c98a00
+battery #12a37a
+grid #6a8cf5
+heat #e8663f
