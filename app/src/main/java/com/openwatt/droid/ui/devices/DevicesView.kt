@@ -10,7 +10,9 @@ import android.util.AttributeSet
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
@@ -33,6 +35,11 @@ import com.openwatt.droid.theme.ThemedToggle
  * is and how it is doing sit behind an (i) button, and its settings behind a
  * cog. In a wide window the list and the open device sit side by side.
  *
+ * A value that can be changed is changed where it stands: a box takes its
+ * place, with Save and Cancel. A change the node did not take is said in that
+ * box while the box is on show, and otherwise in a notice at the top of what
+ * is being looked at. Each such change stays told until it is put away.
+ *
  * This follows the web client's `pages/devices.js`. The view only draws: the
  * devices are handed to [show], and what a person asks for goes out through
  * the callbacks.
@@ -44,8 +51,11 @@ class DevicesView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     /** True while a write to that element waits for the node's answer. */
     var isPending: (Device, String) -> Boolean = { _, _ -> false }
 
-    /** Ask for a new value for an element: device, path, label, the value now, its unit. */
-    var onEdit: ((Device, String, String, Any?, String?) -> Unit)? = null
+    /** A write that failed: the device, the element's path within it, and what to say. */
+    data class Failure(val deviceId: String, val path: String, val title: String, val text: String)
+
+    /** A failure on show was put away. */
+    var onDismissFailure: ((Failure) -> Unit)? = null
 
     /** Show how an element has changed over time: device, path, label, unit. */
     var onHistory: ((Device, String, String, String?) -> Unit)? = null
@@ -72,6 +82,16 @@ class DevicesView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     private var loading = false
     private var error: String? = null
     private var reachable = true
+    private var failures: List<Failure> = emptyList()
+
+    /** The value being changed: what is typed so far, whether it was sent, and what was wrong with it. */
+    private class Editing(val deviceId: String, val path: String, var text: String, val inSheet: Boolean) {
+        var sent = false
+        var error: String? = null
+        var summon = true
+    }
+
+    private var editing: Editing? = null
 
     var openId: String? = null
         private set
@@ -90,6 +110,9 @@ class DevicesView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     private fun column() = LinearLayout(context).apply { orientation = VERTICAL }
 
     private val listBody = column()
+    private val listFailure = column()
+    private var listFailureDrawn: List<Failure> = emptyList()
+    private var detailFailureDrawn: List<Failure> = emptyList()
     private val listScroll = ScrollView(context).apply { addView(listBody, ViewGroup.LayoutParams(match, wrap)) }
     private val detailBody = column()
     private val detailScroll = ScrollView(context).apply { addView(detailBody, ViewGroup.LayoutParams(match, wrap)) }
@@ -122,6 +145,7 @@ class DevicesView @JvmOverloads constructor(context: Context, attrs: AttributeSe
 
     private class Sheet(val kind: String, val dialog: BottomSheetDialog, val body: LinearLayout, val scroll: ScrollView) {
         var drawn: String? = null
+        var failed: List<Failure> = emptyList()
         val updaters = ArrayList<() -> Unit>()
     }
 
@@ -135,6 +159,7 @@ class DevicesView @JvmOverloads constructor(context: Context, attrs: AttributeSe
 
         searchBox.addView(searchIcon)
         searchBox.addView(searchField, LayoutParams(0, wrap, 1f))
+        listBody.addView(listFailure, LayoutParams(match, wrap))
         listBody.addView(offlineChip, LayoutParams(wrap, wrap))
         listBody.addView(searchBox, LayoutParams(match, wrap))
         listBody.addView(chipsScroll, LayoutParams(match, wrap))
@@ -189,15 +214,18 @@ class DevicesView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         listDrawn = null
         detailDrawn = null
         sheet?.drawn = null
+        listFailure.removeAllViews()
+        listFailureDrawn = emptyList()
         draw()
     }
 
-    /** The devices as they are now, and how reading them is going. */
-    fun show(devices: List<Device>, loading: Boolean, error: String?, reachable: Boolean) {
+    /** The devices as they are now, how reading them is going, and the writes that failed and have not been put away. */
+    fun show(devices: List<Device>, loading: Boolean, error: String?, reachable: Boolean, failures: List<Failure> = emptyList()) {
         this.devices = devices.sortedBy { it.name.lowercase() }
         this.loading = loading
         this.error = error
         this.reachable = reachable
+        this.failures = failures
         draw()
     }
 
@@ -216,6 +244,7 @@ class DevicesView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         if (id == openId) return
         sheet?.dialog?.dismiss()
         openId = id
+        editing = null
         openGroups.clear()
         detailScroll.scrollTo(0, 0)
         onOpen?.invoke(id)
@@ -336,11 +365,206 @@ class DevicesView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     private fun noticeCard(skin: Skin, icon: String, title: String, detail: String?, action: View? = null) =
         card(skin).also { it.addView(notice(skin, icon, title, detail, action)) }
 
+    // ----- changing a value, and saying when a change was not taken -----
+
+    private fun failureOf(edit: Editing?): Failure? =
+        if (edit == null) null else failures.firstOrNull { it.deviceId == edit.deviceId && it.path == edit.path }
+
+    /** Where the value being changed stands, for deciding whether what is drawn still holds. */
+    private fun editKey(): String {
+        val edit = editing ?: return ""
+        val device = device(edit.deviceId)
+        val waiting = device?.let { isPending(it, edit.path) } == true
+        return "${edit.deviceId}/${edit.path}/$waiting/${device?.let { usable(it) }}/${edit.error}/${failureOf(edit)}"
+    }
+
+    /** Once the node has answered what was sent: a change it took closes the box, one it did not keeps it open. */
+    private fun settle() {
+        val edit = editing ?: return
+        val device = device(edit.deviceId) ?: return
+        if (!edit.sent || isPending(device, edit.path)) return
+        if (failureOf(edit) != null) {
+            edit.sent = false
+            edit.summon = true
+        } else {
+            editing = null
+        }
+    }
+
+    /** Whether a change can be asked of a device now: not while it is offline, or the node out of reach. */
+    private fun usable(device: Device) = reachable && device.getOnlineStatus() != "offline"
+
+    private fun startEdit(device: Device, path: String, inSheet: Boolean) {
+        if (!usable(device)) return
+        editing = Editing(device.id, path, device.getValue(path)?.toString().orEmpty(), inSheet)
+        draw()
+    }
+
+    private fun stopEdit() {
+        val edit = editing ?: return
+        val shown = failureOf(edit)
+        editing = null
+        if (shown != null) onDismissFailure?.invoke(shown)
+        draw()
+    }
+
+    private fun failureWords(skin: Skin, failed: Failure, into: LinearLayout) {
+        into.addView(text(failed.title).also { skin.name(it); it.setTextColor(skin.theme.warnText); it.tag = "failure-title" })
+        into.addView(text(failed.text).also { skin.state(it, colour = skin.theme.warnText); it.tag = "failure-text" })
+    }
+
+    /** A notice that a change was not taken, with the way to put it away. */
+    private fun failureNotice(skin: Skin, failed: Failure): LinearLayout = LinearLayout(context).apply {
+        tag = "failure"
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_ASSERTIVE
+        skin.warn(this)
+        setPadding(skin.pxInt(12f), skin.pxInt(8f), skin.pxInt(2f), skin.pxInt(8f))
+        val words = column()
+        failureWords(skin, failed, words)
+        addView(words, LayoutParams(0, wrap, 1f))
+        addView(
+            iconButton(skin, "close", "Dismiss") { onDismissFailure?.invoke(failed) }.also {
+                it.tag = "failure-dismiss"
+                val inset = skin.pxInt(13f)
+                it.setPadding(inset, inset, inset, inset)
+            },
+            LayoutParams(skin.pxInt(48f), skin.pxInt(48f)),
+        )
+        layoutParams = LayoutParams(match, wrap).apply { bottomMargin = skin.pxInt(skin.theme.gap) }
+    }
+
+    /**
+     * A notice goes where it will be seen: with the open device when that is
+     * what shows or what failed, and otherwise above the list. The failure
+     * that the box on show already tells is not told twice. The box is gone
+     * from [editing] as soon as it is off the page, so its failure is then
+     * told here.
+     */
+    private fun failuresFor(detail: Boolean): List<Failure> {
+        val told = failureOf(editing)
+        return failures.filter { it != told && (openId != null && (!wide || it.deviceId == openId)) == detail }
+    }
+
+    private fun drawListFailure(skin: Skin) {
+        val failed = failuresFor(detail = false)
+        if (failed == listFailureDrawn) return
+        val new = failed.any { it !in listFailureDrawn }
+        listFailureDrawn = failed
+        listFailure.removeAllViews()
+        for (one in failed) listFailure.addView(failureNotice(skin, one))
+        if (new) listScroll.scrollTo(0, 0)
+    }
+
+    /**
+     * The box a value is changed in: what is typed, its unit, Save and Cancel,
+     * and under them what was wrong. While the node has not answered, the box
+     * cannot be typed in and nothing more is sent.
+     */
+    private fun editor(skin: Skin, device: Device, path: String, label: String, unit: String?): LinearLayout {
+        val edit = editing!!
+        val theme = skin.theme
+        val waiting = isPending(device, path)
+        val numeric = device.getValue(path) is Number
+        val made = column().apply { tag = "editor" }
+
+        val box = EditText(context).apply {
+            tag = "edit-box"
+            contentDescription = label
+            maxLines = 1
+            inputType = if (numeric) {
+                InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            } else {
+                InputType.TYPE_CLASS_TEXT
+            }
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            skin.field(this)
+            fontFeatureSettings = "tnum"
+            minHeight = skin.pxInt(48f)
+            gravity = Gravity.CENTER_VERTICAL
+            setText(edit.text)
+            setSelection(text.length)
+            isEnabled = !waiting
+            alpha = if (waiting) 0.6f else 1f
+        }
+        box.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                edit.text = s?.toString().orEmpty()
+            }
+        })
+        val save = save@{
+            if (editing !== edit || isPending(device, path) || !usable(device)) return@save
+            val wanted = DeviceFacts.typed(edit.text, device.getValue(path))
+            if (wanted == null) {
+                edit.error = "Enter a number."
+                edit.summon = true
+                draw()
+                return@save
+            }
+            edit.error = null
+            edit.sent = true
+            onWrite?.invoke(device, path, wanted)
+            draw()
+        }
+        box.setOnEditorActionListener { _, action, _ ->
+            if (action == EditorInfo.IME_ACTION_DONE) save()
+            action == EditorInfo.IME_ACTION_DONE
+        }
+
+        val line = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL or Gravity.END }
+        line.addView(box, LayoutParams(0, wrap, 1f))
+        if (!unit.isNullOrEmpty() && unit != "Boolean") {
+            line.addView(text(unit).also { skin.state(it) }, LayoutParams(wrap, wrap).apply { leftMargin = skin.pxInt(6f) })
+        }
+        line.addView(
+            button(skin, "Save", Skin.ButtonKind.PRIMARY) { save() }.also {
+                it.tag = "edit-save"
+                it.minHeight = skin.pxInt(48f)
+                // What is typed is kept while the node is out of reach; it can be saved once it is back.
+                it.isEnabled = !waiting && usable(device)
+                it.alpha = if (it.isEnabled) 1f else 0.6f
+            },
+            LayoutParams(wrap, wrap).apply { leftMargin = skin.pxInt(6f) },
+        )
+        line.addView(
+            button(skin, "Cancel", Skin.ButtonKind.GHOST) { stopEdit() }.also {
+                it.tag = "edit-cancel"
+                it.minHeight = skin.pxInt(48f)
+            },
+            LayoutParams(wrap, wrap).apply { leftMargin = skin.pxInt(6f) },
+        )
+        made.addView(line, LayoutParams(match, wrap))
+
+        val wrong = column().apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_ASSERTIVE }
+        edit.error?.let { said ->
+            wrong.addView(text(said).also { skin.state(it, colour = theme.warnText); it.tag = "edit-error" })
+        }
+        failureOf(edit)?.let { failureWords(skin, it, wrong) }
+        if (wrong.childCount > 0) made.addView(wrong, LayoutParams(match, wrap).apply { topMargin = skin.pxInt(6f) })
+
+        // The box takes the keyboard when it opens and when it has something to say, not each time a reading redraws it.
+        if (edit.summon && !waiting) {
+            edit.summon = false
+            later.post {
+                if (editing === edit && box.isAttachedToWindow) {
+                    box.requestFocus()
+                    context.getSystemService(InputMethodManager::class.java)?.showSoftInput(box, 0)
+                }
+            }
+        }
+        return made
+    }
+
     // ----- drawing -----
 
     private fun draw() {
         val skin = skin ?: return
         arrange()
+        settle()
+        drawListFailure(skin)
         drawList(skin)
         drawDetail(skin)
         drawSheet(skin)
@@ -471,6 +695,7 @@ class DevicesView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             openId, device != null, devices.isNotEmpty() || !loading, System.identityHashCode(device?.structure), status, device?.name,
             device?.archetype?.label, switches.joinToString(",") { "${it.path}:${it.type}:${it.name}" },
             readings.joinToString(",") { it.label }, openGroups.sorted().joinToString(","), parts?.get("settings")?.size,
+            failuresFor(detail = true), editKey(),
         ).joinToString("|")
         if (drawnAs == detailDrawn) {
             detailUpdaters.forEach { it() }
@@ -479,6 +704,10 @@ class DevicesView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         detailDrawn = drawnAs
         detailUpdaters.clear()
         detailBody.removeAllViews()
+        val failed = failuresFor(detail = true)
+        for (one in failed) detailBody.addView(failureNotice(skin, one))
+        if (failed.any { it !in detailFailureDrawn }) detailScroll.scrollTo(0, 0)
+        detailFailureDrawn = failed
 
         if (openId == null) {
             detailBody.addView(noticeCard(skin, "devices", "Choose a device", "Its controls and readings show here."))
@@ -626,7 +855,11 @@ class DevicesView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             isFocusable = true
             contentDescription = "$name, ${if (open) "open" else "closed"}"
             setOnClickListener {
-                if (!openGroups.add(path)) openGroups.remove(path)
+                if (!openGroups.add(path)) {
+                    openGroups.remove(path)
+                    // A box inside goes with its group. What was sent stays sent, and if it is not taken the page says so.
+                    if (editing?.let { !it.inSheet && it.path.startsWith("$path.") } == true) editing = null
+                }
                 skin.let { drawDetail(it) }
             }
         }
@@ -662,6 +895,17 @@ class DevicesView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             val canWrite = DeviceFacts.writable(meta)
             if (!first) rows.addView(rule(skin))
             first = false
+            val changing = editing?.takeIf { it.deviceId == device.id && it.path == elementPath && !it.inSheet }
+            if (canWrite && changing != null) {
+                val row = column().apply {
+                    tag = "row:$elementPath"
+                    setPadding(em(skin, 1.7f) + skin.pxInt(8f), skin.pxInt(8f), maxOf(inset, skin.pxInt(theme.margin)), skin.pxInt(8f))
+                }
+                row.addView(text(elementName).also { skin.state(it) }, LayoutParams(match, wrap).apply { bottomMargin = skin.pxInt(6f) })
+                row.addView(editor(skin, device, elementPath, elementName, DeviceFacts.unitOf(device, elementPath, meta)), LayoutParams(match, wrap))
+                rows.addView(row)
+                continue
+            }
             val row = LinearLayout(context).apply {
                 tag = "row:$elementPath"
                 orientation = HORIZONTAL
@@ -672,9 +916,8 @@ class DevicesView @JvmOverloads constructor(context: Context, attrs: AttributeSe
                 isFocusable = true
                 // A value that can be changed is changed by a tap; how it has moved over time is a long press away.
                 setOnClickListener {
-                    val unit = DeviceFacts.unitOf(device, elementPath, meta)
-                    if (canWrite) onEdit?.invoke(device, elementPath, elementName, device.getValue(elementPath), unit)
-                    else onHistory?.invoke(device, elementPath, elementName, unit)
+                    if (canWrite) startEdit(device, elementPath, inSheet = false)
+                    else onHistory?.invoke(device, elementPath, elementName, DeviceFacts.unitOf(device, elementPath, meta))
                 }
                 if (canWrite) {
                     setOnLongClickListener {
@@ -719,8 +962,19 @@ class DevicesView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         val scroll = ScrollView(context).apply { addView(body) }
         val dialog = BottomSheetDialog(context)
         dialog.setContentView(scroll)
+        // The sheet makes room for the keyboard, so the box being typed in stays in sight.
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         val opened = Sheet(kind, dialog, body, scroll)
-        dialog.setOnDismissListener { if (sheet === opened) sheet = null }
+        dialog.setOnDismissListener {
+            if (sheet === opened) {
+                sheet = null
+                // What was being typed goes with the sheet; a failure it was telling is then told by the page.
+                if (editing?.inSheet == true) {
+                    editing = null
+                    if (isAttachedToWindow) draw()
+                }
+            }
+        }
         sheet = opened
         drawSheet(skin)
         skin.sheet(scroll)
@@ -749,7 +1003,8 @@ class DevicesView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         fun isSwitch(entry: DeviceFacts.Entry) =
             device.getValue(entry.path) is Boolean || DeviceFacts.unitOf(device, entry.path, entry.meta) == "Boolean"
 
-        val drawnAs = if (open.kind == "about") {
+        val failed = failuresFor(detail = true).filter { it.deviceId == device.id }
+        val drawnAs = "$failed|${editKey()}|" + if (open.kind == "about") {
             "about|${device.id}|${device.name}|" + (info + doing).joinToString(",") { it.path }
         } else {
             "settings|${device.id}|${device.name}|$offline|" +
@@ -770,6 +1025,11 @@ class DevicesView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         header.addView(text(title).also { skin.heading(it, em = 1.2f) }, LayoutParams(0, wrap, 1f))
         header.addView(iconButton(skin, "close", "Close") { open.dialog.dismiss() })
         body.addView(header)
+        failed.forEachIndexed { index, one ->
+            body.addView(failureNotice(skin, one).also { if (index == 0) (it.layoutParams as LayoutParams).topMargin = skin.pxInt(8f) })
+        }
+        if (failed.any { it !in open.failed }) open.scroll.scrollTo(0, 0)
+        open.failed = failed
 
         fun heading(value: String) =
             body.addView(label(value, skin), LayoutParams(match, wrap).apply { topMargin = skin.pxInt(14f); bottomMargin = skin.pxInt(8f) })
@@ -783,15 +1043,22 @@ class DevicesView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             }
             rows.forEachIndexed { index, (name, control) ->
                 if (index > 0) box.addView(rule(skin))
+                // A box to type in takes the row's whole width, under the name.
+                val stacked = control.tag == "editor"
                 val row = LinearLayout(context).apply {
-                    orientation = HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
+                    orientation = if (stacked) VERTICAL else HORIZONTAL
+                    if (!stacked) gravity = Gravity.CENTER_VERTICAL
                     minimumHeight = skin.pxInt(48f)
                     setPadding(skin.pxInt(12f), skin.pxInt(8f), skin.pxInt(12f), skin.pxInt(8f))
                     paths[index]?.let { tag = "row:$it" }
                 }
-                row.addView(text(name).also { skin.state(it) }, LayoutParams(0, wrap, 1f))
-                row.addView(control, LayoutParams(wrap, wrap).apply { leftMargin = skin.pxInt(11f) })
+                if (stacked) {
+                    row.addView(text(name).also { skin.state(it) }, LayoutParams(match, wrap).apply { bottomMargin = skin.pxInt(6f) })
+                    row.addView(control, LayoutParams(match, wrap))
+                } else {
+                    row.addView(text(name).also { skin.state(it) }, LayoutParams(0, wrap, 1f))
+                    row.addView(control, LayoutParams(wrap, wrap).apply { leftMargin = skin.pxInt(11f) })
+                }
                 box.addView(row)
             }
             body.addView(box, LayoutParams(match, wrap))
@@ -839,6 +1106,8 @@ class DevicesView @JvmOverloads constructor(context: Context, attrs: AttributeSe
                             bring()
                             open.updaters += bring
                         }
+                        editing?.let { it.deviceId == device.id && it.path == entry.path && it.inSheet } == true ->
+                            editor(skin, device, entry.path, entry.label, DeviceFacts.unitOf(device, entry.path, entry.meta))
                         else -> text("").also { shown ->
                             shown.gravity = Gravity.CENTER
                             shown.isClickable = true
@@ -852,10 +1121,7 @@ class DevicesView @JvmOverloads constructor(context: Context, attrs: AttributeSe
                             shown.fontFeatureSettings = "tnum"
                             shown.paintFlags = shown.paintFlags or Paint.UNDERLINE_TEXT_FLAG
                             shown.alpha = if (offline) 0.5f else 1f
-                            shown.setOnClickListener {
-                                val unit = DeviceFacts.unitOf(device, entry.path, entry.meta)
-                                onEdit?.invoke(device, entry.path, entry.label, device.getValue(entry.path), unit)
-                            }
+                            shown.setOnClickListener { startEdit(device, entry.path, inSheet = true) }
                             val bring = {
                                 val now = DeviceFacts.valueText(device, entry.path, entry.meta)
                                 shown.text = now

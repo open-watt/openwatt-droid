@@ -364,6 +364,25 @@ class Skin(private val context: Context, val theme: Theme) {
         focusRing(view, radius, palette)
     }
 
+    /** The box a value is typed in: `form.edit input`. */
+    fun field(view: TextView) {
+        body(view)
+        val radius = px(theme.controlRadius)
+        view.background = FaceDrawable(stroke = theme.base.ink3, strokeWidth = px(1f), radius = radius)
+        view.setHintTextColor(theme.muted)
+        view.setPadding(pxInt(10f), 0, pxInt(10f), 0)
+        focusRing(view, radius)
+    }
+
+    /** The face of a message that something went wrong: a warning chip's wash, with a control's corners. */
+    fun warn(view: View) {
+        val outline = theme.choice("chips") == "outline"
+        view.background = FaceDrawable(
+            fill = if (outline) 0 else theme.warnFill, radius = px(theme.controlRadius),
+            stroke = if (outline) theme.warning else 0, strokeWidth = px(1f),
+        )
+    }
+
     /** The box round a search field: `.search`. */
     fun search(view: View) {
         val (offset, _) = raise(large = false)

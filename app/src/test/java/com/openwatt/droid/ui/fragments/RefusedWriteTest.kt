@@ -1,6 +1,5 @@
 package com.openwatt.droid.ui.fragments
 
-import android.app.AlertDialog
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -40,7 +39,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowAlertDialog
 import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -144,6 +142,10 @@ class RefusedWriteTest {
                 }
                 "set" -> when (onWrite) {
                     "refuse" -> send(mapOf("kind" to "err", "seq" to seq, "code" to "denied", "text" to REASON))
+                    "refuse when released" -> release = {
+                        send(mapOf("kind" to "err", "seq" to seq, "code" to "denied", "text" to REASON))
+                        Unit
+                    }
                     "drop" -> webSocket.close(1001, "going away")
                     "accept" -> {
                         // Only the answer carries the new state: the node reports nothing more.
@@ -264,6 +266,22 @@ class RefusedWriteTest {
 
     private fun tileTexts() = tile()?.let { all(it) }.orEmpty().filterIsInstance<TextView>().map { it.text.toString() }
 
+    private fun tagged(tag: String): View? = views().firstOrNull { it.tag == tag }
+
+    /** The failure the screen tells, as its title and its words: in a notice, or in the box the value was typed in. */
+    private fun failure(): Pair<String, String>? {
+        val title = tagged("failure-title") as? TextView ?: return null
+        return title.text.toString() to (tagged("failure-text") as TextView).text.toString()
+    }
+
+    /** Open the setpoint's box, type [value] and save it. */
+    private fun saveSetpoint(value: String) {
+        tile()!!.performClick()
+        pump()
+        (tagged("edit-box") as EditText).setText(value)
+        tagged("edit-save")!!.performClick()
+    }
+
     /** The switch on the car's own page. The one on its tile in the list is covered. */
     private fun toggle() = views().filterIsInstance<ThemedToggle>().singleOrNull { it.contentDescription == "Socket" }
 
@@ -295,21 +313,21 @@ class RefusedWriteTest {
         assertTrue("the row shows $reported", reported.startsWith("16"))
         assertEquals("Change Setpoint, now $reported", tile()!!.contentDescription.toString())
 
-        tile()!!.performClick()
-        pump()
-        val edit = ShadowAlertDialog.getLatestAlertDialog()
-        assertEquals("Setpoint", shadowOf(edit).title.toString())
-        all(shadowOf(edit).view).filterIsInstance<EditText>().single().setText("32")
-        edit.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        saveSetpoint("32")
 
-        pumpUntil("the refusal") { ShadowAlertDialog.getLatestAlertDialog() !== edit }
-        val refusal = shadowOf(ShadowAlertDialog.getLatestAlertDialog())
-        assertEquals("Not changed", refusal.title.toString())
-        assertEquals("car.charge.setpoint: $REASON\n\nIt still reports $reported.", refusal.message.toString())
+        // The box the value was typed in says so itself, and stays open with what was typed.
+        pumpUntil("the refusal") { failure() != null }
+        assertEquals("Not changed" to "car.charge.setpoint: $REASON\n\nIt still reports $reported.", failure())
+        assertNull("the box tells it, so no notice does", tagged("failure"))
+        assertEquals("32", (tagged("edit-box") as EditText).text.toString())
 
-        // The write went once and is not sent again; the tile keeps the reported value.
+        // The write went once and is not sent again; leaving the box shows the reported value.
         pump(1500)
         assertEquals(listOf("32"), writes().map { it.get("value").toString() })
+        tagged("edit-cancel")!!.performClick()
+        pump()
+        assertNull(tagged("edit-box"))
+        assertNull(failure())
         assertEquals(reported, tileTexts()[1])
     }
 
@@ -318,13 +336,15 @@ class RefusedWriteTest {
         openCar()
 
         toggle()!!.performClick()
-        pumpUntil("the refusal") { ShadowAlertDialog.getLatestAlertDialog() != null }
-        val refusal = shadowOf(ShadowAlertDialog.getLatestAlertDialog())
-        assertEquals("Not changed", refusal.title.toString())
-        assertEquals("car.socket.switch: $REASON\n\nIt still reports on.", refusal.message.toString())
-        ShadowAlertDialog.getLatestAlertDialog().dismiss()
-
+        pumpUntil("the refusal") { failure() != null }
+        assertEquals("Not changed" to "car.socket.switch: $REASON\n\nIt still reports on.", failure())
+        // The notice stays until it is put away.
         pump(1500)
+        assertEquals("Not changed", failure()?.first)
+        tagged("failure-dismiss")!!.performClick()
+        pump()
+        assertNull(failure())
+
         assertEquals(listOf("false"), writes().map { it.get("value").toString() })
         assertEquals("the switch shows what the node reports", true, toggle()!!.isChecked)
     }
@@ -336,14 +356,12 @@ class RefusedWriteTest {
 
         toggle()!!.performClick()
         pumpUntil("the write") { writes().isNotEmpty() }
-        pumpUntil("the message, once the app stops waiting", seconds = 20) { ShadowAlertDialog.getLatestAlertDialog() != null }
-        val message = shadowOf(ShadowAlertDialog.getLatestAlertDialog())
-        assertEquals("Not confirmed", message.title.toString())
+        pumpUntil("the message, once the app stops waiting", seconds = 20) { failure() != null }
         assertEquals(
-            "car.socket.switch: request timed out\n\nThe node may have made the change. It last reported on.",
-            message.message.toString(),
+            "Not confirmed" to "car.socket.switch: request timed out\n\nThe node may have made the change. It last reported on.",
+            failure(),
         )
-        ShadowAlertDialog.getLatestAlertDialog().dismiss()
+        tagged("failure-dismiss")!!.performClick()
 
         pump(1500)
         assertEquals(listOf("false"), writes().map { it.get("value").toString() })
@@ -360,7 +378,7 @@ class RefusedWriteTest {
         // Longer than the app waits for an answer, so a missed answer would show.
         pump(12_000)
         assertEquals(listOf("false"), writes().map { it.get("value").toString() })
-        assertNull(ShadowAlertDialog.getLatestAlertDialog()?.let { shadowOf(it).message })
+        assertNull(failure())
         assertEquals("the node saw $socketFrames", false, toggle()!!.isChecked)
 
         // The tap alone turns the switch off on screen. A second tap asks for on
@@ -381,7 +399,7 @@ class RefusedWriteTest {
         pump(12_000)
         assertEquals(listOf("false"), writes().map { it.get("value").toString() })
         assertEquals(true, toggle()!!.isChecked)
-        assertNull(ShadowAlertDialog.getLatestAlertDialog())
+        assertNull(failure())
     }
 
     @Test
@@ -395,7 +413,7 @@ class RefusedWriteTest {
         pump(1500)
         assertEquals(true, toggle()!!.isChecked)
         assertEquals(true, SyncClientManager.get(server).model.getReading("car.socket.switch")?.first)
-        assertNull(ShadowAlertDialog.getLatestAlertDialog())
+        assertNull(failure())
 
         // The next tap asks for off, as the switch is on.
         toggle()!!.performClick()
@@ -408,14 +426,12 @@ class RefusedWriteTest {
         onWrite = "accept in milliamps"
         openCar()
 
-        tile()!!.performClick()
-        pump()
-        val edit = ShadowAlertDialog.getLatestAlertDialog()
-        all(shadowOf(edit).view).filterIsInstance<EditText>().single().setText("8")
-        edit.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        saveSetpoint("8")
         pumpUntil("the write") { writes().isNotEmpty() }
         // Long enough for the report that came before the answer to be passed on.
         pump(1500)
+        assertNull("the box closed on the node's answer", tagged("edit-box"))
+        assertNull(failure())
 
         val reading = SyncClientManager.get(server).model.getReading("car.charge.setpoint")
         assertEquals(8000.0, (reading?.first as Number).toDouble(), 0.0)
@@ -433,13 +449,10 @@ class RefusedWriteTest {
         openCar()
         val before = tileTexts()[1]
 
-        tile()!!.performClick()
-        pump()
-        val edit = ShadowAlertDialog.getLatestAlertDialog()
-        all(shadowOf(edit).view).filterIsInstance<EditText>().single().setText("16")
-        edit.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        saveSetpoint("16")
         pumpUntil("the write") { writes().isNotEmpty() }
         pump(1500)
+        assertNull("the box closed on the node's answer", tagged("edit-box"))
 
         val reading = SyncClientManager.get(server).model.getReading("car.charge.setpoint")
         assertEquals(16.0, (reading?.first as Number).toDouble(), 0.0)
@@ -456,14 +469,12 @@ class RefusedWriteTest {
         openCar()
 
         toggle()!!.performClick()
-        pumpUntil("the message") { ShadowAlertDialog.getLatestAlertDialog() != null }
-        val message = shadowOf(ShadowAlertDialog.getLatestAlertDialog())
-        assertEquals("Not confirmed", message.title.toString())
+        pumpUntil("the message") { failure() != null }
         assertEquals(
-            "car.socket.switch: disconnected\n\nThe node may have made the change. It last reported on.",
-            message.message.toString(),
+            "Not confirmed" to "car.socket.switch: disconnected\n\nThe node may have made the change. It last reported on.",
+            failure(),
         )
-        ShadowAlertDialog.getLatestAlertDialog().dismiss()
+        tagged("failure-dismiss")!!.performClick()
 
         // The app connects again and asks for the car again, but does not repeat the write.
         pumpUntil("the app to connect again") { socketFrames.count { kind(it) == "sub" } > subscriptionsBeforeWrite() }
@@ -484,11 +495,9 @@ class RefusedWriteTest {
         assertTrue(socket.close(1000, "closing"))
 
         toggle()!!.performClick()
-        pumpUntil("the message") { ShadowAlertDialog.getLatestAlertDialog() != null }
-        val message = shadowOf(ShadowAlertDialog.getLatestAlertDialog())
-        assertEquals("Not changed", message.title.toString())
-        assertEquals("car.socket.switch: sync socket is closing\n\nIt still reports on.", message.message.toString())
-        ShadowAlertDialog.getLatestAlertDialog().dismiss()
+        pumpUntil("the message") { failure() != null }
+        assertEquals("Not changed" to "car.socket.switch: sync socket is closing\n\nIt still reports on.", failure())
+        tagged("failure-dismiss")!!.performClick()
 
         pump(1500)
         assertEquals(emptyList<JsonObject>(), writes())
@@ -534,6 +543,59 @@ class RefusedWriteTest {
         toggle()!!.performClick()
         pumpUntil("the write") { writes().isNotEmpty() }
         assertEquals(listOf("true"), writes().map { it.get("value").toString() })
+    }
+
+    @Test
+    fun `a refusal that comes after the value's group was closed is told by the page, and the write is not sent again`() {
+        onWrite = "refuse when released"
+        openCar()
+        val reported = tileTexts()[1]
+
+        saveSetpoint("32")
+        pumpUntil("the write") { writes().isNotEmpty() }
+        assertEquals(false, (tagged("edit-box") as EditText).isEnabled)
+
+        // The group is closed while the node has not answered, which takes the box off the page.
+        tagged("group:charge")!!.performClick()
+        pump()
+        assertNull(tagged("edit-box"))
+        assertNull(failure())
+
+        release!!.invoke()
+        pumpUntil("the refusal") { failure() != null }
+        assertTrue("a notice tells it", tagged("failure") != null)
+        assertEquals("Not changed" to "car.charge.setpoint: $REASON\n\nIt still reports $reported.", failure())
+        pump(1500)
+        assertEquals(listOf("32"), writes().map { it.get("value").toString() })
+    }
+
+    @Test
+    fun `two changes that were not taken are both told until each is put away`() {
+        openCar()
+        val reported = tileTexts()[1]
+        val setpoint = "car.charge.setpoint: $REASON\n\nIt still reports $reported."
+        val switch = "car.socket.switch: $REASON\n\nIt still reports on."
+        fun told() = views().filter { it.tag == "failure-text" }.map { (it as TextView).text.toString() }.toSet()
+
+        saveSetpoint("32")
+        pumpUntil("the first refusal") { told() == setOf(setpoint) }
+        toggle()!!.performClick()
+        pumpUntil("both refusals") { told().size == 2 }
+        assertEquals(setOf(setpoint, switch), told())
+        // The box still tells its own; a notice tells the switch's.
+        assertEquals(1, views().count { it.tag == "failure" })
+        assertEquals("32", (tagged("edit-box") as EditText).text.toString())
+
+        // Each is put away on its own.
+        tagged("failure-dismiss")!!.performClick()
+        pump()
+        assertEquals(setOf(setpoint), told())
+        tagged("edit-cancel")!!.performClick()
+        pump()
+        assertTrue(told().isEmpty())
+
+        pump(1500)
+        assertEquals(listOf("32", "false"), writes().map { it.get("value").toString() })
     }
 
     @Test

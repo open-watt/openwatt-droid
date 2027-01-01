@@ -187,6 +187,42 @@ class PicturesTest {
     }
 
     @Test
+    @Config(qualifiers = "w390dp-h780dp-xhdpi")
+    fun `a change the node did not take, on the device's page and in the box it was typed in`() {
+        val host = activity()
+        fun all(v: View): List<View> =
+            listOf(v) + if (v is android.view.ViewGroup) (0 until v.childCount).flatMap { all(v.getChildAt(it)) } else emptyList()
+        for ((style, mode) in listOf("signal" to "dark", "paper" to "light", "tactile" to "light")) {
+            val (frame, page) = devices(host, style, style, mode, AppFrame.Placement.BOTTOM, "kettle")
+            val house = SampleHouse.all()
+            var waiting = false
+            page.isPending = { _, path -> waiting && path == "config.delay" }
+            page.onWrite = { _, _, _ -> waiting = true }
+
+            page.show(
+                house, loading = false, error = null, reachable = true,
+                failures = listOf(DevicesView.Failure("kettle", "relay.switch", "Not changed", "kettle.relay.switch: the relay is locked\n\nIt still reports on.")),
+            )
+            assertTrue(picture(frame, "device-refused-$style-$mode", 390, 780).length() > 2000)
+
+            page.show(house, loading = false, error = null, reachable = true)
+            all(page).first { it.contentDescription == "Kettle settings" }.performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            val body = page.sheetShown()!!.second
+            all(body).first { it.contentDescription?.startsWith("Change Off delay") == true }.performClick()
+            (all(body).first { it.tag == "edit-box" } as android.widget.EditText).setText("900")
+            all(body).first { it.tag == "edit-save" }.performClick()
+            assertTrue(picture(body.parent as View, "device-saving-$style-$mode", 390, 420).length() > 2000)
+            waiting = false
+            page.show(
+                house, loading = false, error = null, reachable = true,
+                failures = listOf(DevicesView.Failure("kettle", "config.delay", "Not changed", "kettle.config.delay: out of range\n\nIt still reports 5 s.")),
+            )
+            assertTrue(picture(body.parent as View, "device-editing-$style-$mode", 390, 460).length() > 2000)
+        }
+    }
+
+    @Test
     @Config(qualifiers = "w1280dp-h800dp-land-mdpi")
     fun `the Devices list beside an open device on a wide screen`() {
         val host = activity()

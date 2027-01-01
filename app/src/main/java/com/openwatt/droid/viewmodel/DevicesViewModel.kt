@@ -50,6 +50,8 @@ class DevicesViewModel(application: Application) : AndroidViewModel(application)
      * node may have applied it.
      */
     data class FailedWrite(
+        val deviceId: String,
+        val elementPath: String,
         val path: String,
         val reason: String,
         val refused: Boolean,
@@ -57,12 +59,14 @@ class DevicesViewModel(application: Application) : AndroidViewModel(application)
         val unit: String?,
     )
 
-    /** The last failed write, until the screen has shown it. */
-    private val _failedWrite = MutableLiveData<FailedWrite?>()
-    val failedWrite: LiveData<FailedWrite?> = _failedWrite
+    /** The writes that failed, by path: each until it is put away or the same value is written again. */
+    private val failed = LinkedHashMap<String, FailedWrite>()
+    private val _failedWrites = MutableLiveData<List<FailedWrite>>(emptyList())
+    val failedWrites: LiveData<List<FailedWrite>> = _failedWrites
 
-    fun failureShown() {
-        _failedWrite.value = null
+    /** The failure of the write to [path] was put away. */
+    fun failureShown(path: String) {
+        if (failed.remove(path) != null) _failedWrites.value = failed.values.toList()
     }
 
     /**
@@ -345,6 +349,7 @@ class DevicesViewModel(application: Application) : AndroidViewModel(application)
         val fullPath = "$deviceId.$elementPath"
 
         pending.add(fullPath)
+        failureShown(fullPath)
         viewModelScope.launch {
             val answer = client.model.setValue(fullPath, newValue)
             pending.remove(fullPath)
@@ -357,16 +362,20 @@ class DevicesViewModel(application: Application) : AndroidViewModel(application)
                 val current = if (reading != null) reading.first else applied
                 if (current != newValue) _appliedOtherwise.value = (_appliedOtherwise.value ?: 0) + 1
             }.onFailure { e ->
-                // Revert UI to actual state, and say why. The write is not sent again.
-                _devices.value = deviceManager.getAll()
+                // Say why, then revert UI to actual state. The write is not sent again.
                 val device = deviceManager.get(deviceId)
-                _failedWrite.value = FailedWrite(
+                failed.remove(fullPath)
+                failed[fullPath] = FailedWrite(
+                    deviceId = deviceId,
+                    elementPath = elementPath,
                     path = fullPath,
                     reason = e.message?.takeIf { it.isNotBlank() } ?: "no reason given",
                     refused = e is SyncClient.RequestRefused || e is SyncClient.RequestNotSent,
                     reported = device?.getValue(elementPath),
                     unit = device?.getUnit(elementPath) ?: device?.getElementUnit(elementPath),
                 )
+                _failedWrites.value = failed.values.toList()
+                _devices.value = deviceManager.getAll()
             }
         }
     }

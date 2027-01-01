@@ -1,13 +1,9 @@
 package com.openwatt.droid.ui.fragments
 
-import android.app.AlertDialog
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.viewModels
@@ -55,7 +51,7 @@ class DevicesFragment : Fragment() {
         page.onWrite = { device, path, wanted -> viewModel.setValue(device.id, path, wanted) }
         page.isPending = { device, path -> viewModel.isPending(device.id, path) }
         page.isFresh = { device, path -> viewModel.isFresh(device.id, path) }
-        page.onEdit = { device, path, label, value, unit -> showEditValueDialog(device.id, path, label, value, unit) }
+        page.onDismissFailure = { viewModel.failureShown("${it.deviceId}.${it.path}") }
         page.onHistory = { device, path, label, unit ->
             serverId?.let { sid ->
                 ElementHistorySheet.newInstance(sid, "${device.id}.$path", label, unit).show(parentFragmentManager, "element_history")
@@ -94,7 +90,29 @@ class DevicesFragment : Fragment() {
             loading = viewModel.isLoading.value == true,
             error = viewModel.error.value,
             reachable = viewModel.reachable.value != false,
+            failures = viewModel.failedWrites.value.orEmpty().map { failure(it) },
         )
+    }
+
+    /**
+     * A write that failed, in words. A write the node refused, or that never
+     * left, changed nothing. One with no answer may have been made.
+     */
+    private fun failure(failed: DevicesViewModel.FailedWrite): DevicesView.Failure {
+        val value = when (val reported = failed.reported) {
+            null -> null
+            true -> "on"
+            false -> "off"
+            else -> ValueFormatter.format(reported, "default", failed.unit)
+        }
+        val text = if (failed.refused) {
+            "${failed.path}: ${failed.reason}\n\n" +
+                (value?.let { "It still reports $it." } ?: "It reports no value.")
+        } else {
+            "${failed.path}: ${failed.reason}\n\nThe node may have made the change. " +
+                (value?.let { "It last reported $it." } ?: "It has reported no value.")
+        }
+        return DevicesView.Failure(failed.deviceId, failed.elementPath, if (failed.refused) "Not changed" else "Not confirmed", text)
     }
 
     private fun observeViewModel(page: DevicesView) {
@@ -107,81 +125,9 @@ class DevicesFragment : Fragment() {
             if (count > 0) page.refresh()
         }
 
-        viewModel.failedWrite.observe(viewLifecycleOwner) { failed ->
-            if (failed == null) return@observe
-            viewModel.failureShown()
-            // Nothing the node reports has changed, so the switch is put back
-            // to what it reports and taken out of waiting.
-            page.refresh()
-            val value = when (val reported = failed.reported) {
-                null -> null
-                true -> "on"
-                false -> "off"
-                else -> ValueFormatter.format(reported, "default", failed.unit)
-            }
-            val message = if (failed.refused) {
-                "${failed.path}: ${failed.reason}\n\n" +
-                    (value?.let { "It still reports $it." } ?: "It reports no value.")
-            } else {
-                "${failed.path}: ${failed.reason}\n\nThe node may have made the change. " +
-                    (value?.let { "It last reported $it." } ?: "It has reported no value.")
-            }
-            AlertDialog.Builder(requireContext())
-                .setTitle(if (failed.refused) "Not changed" else "Not confirmed")
-                .setMessage(message)
-                .setPositiveButton("OK", null)
-                .show()
-        }
-    }
-
-    private fun showEditValueDialog(
-        deviceId: String,
-        elementPath: String,
-        elementName: String,
-        currentValue: Any?,
-        unit: String?,
-    ) {
-        val context = requireContext()
-        val dp = { dp: Int -> (dp * resources.displayMetrics.density).toInt() }
-
-        val layout = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(16), dp(24), dp(0))
-        }
-
-        // Show current value
-        val currentLabel = TextView(context).apply {
-            text = "Current: ${currentValue ?: "--"}${if (unit != null) " $unit" else ""}"
-            textSize = 13f
-        }
-        layout.addView(currentLabel)
-
-        val input = EditText(context).apply {
-            hint = "New value"
-            setText(currentValue?.toString() ?: "")
-            selectAll()
-        }
-        layout.addView(input)
-
-        AlertDialog.Builder(context)
-            .setTitle(elementName)
-            .setView(layout)
-            .setPositiveButton("Set") { _, _ ->
-                val text = input.text.toString()
-                val parsed = parseInputValue(text)
-                viewModel.setValue(deviceId, elementPath, parsed)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    /** Parse user input into appropriate type: boolean, number, or string */
-    private fun parseInputValue(text: String): Any {
-        return when (text.lowercase()) {
-            "true", "on" -> true
-            "false", "off" -> false
-            else -> text.toLongOrNull() ?: text.toDoubleOrNull() ?: text
-        }
+        // Nothing the node reports has changed, so a switch is put back to what
+        // it reports and taken out of waiting, and the page says what went wrong.
+        viewModel.failedWrites.observe(viewLifecycleOwner) { show(page) }
     }
 
     override fun onDestroyView() {

@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EditText
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import com.openwatt.droid.R
@@ -40,7 +41,6 @@ class DevicesViewTest {
     }
 
     private val writes = mutableListOf<Triple<String, String, Any>>()
-    private val edits = mutableListOf<String>()
     private val histories = mutableListOf<String>()
     private val opened = mutableListOf<String?>()
     private val backOffers = mutableListOf<Boolean>()
@@ -52,7 +52,6 @@ class DevicesViewTest {
         val page = DevicesView(host)
         page.onWrite = { device, path, wanted -> writes += Triple(device.id, path, wanted) }
         page.isPending = { device, path -> "${device.id}.$path" in pending }
-        page.onEdit = { device, path, _, _, _ -> edits += "${device.id}.$path" }
         page.onHistory = { device, path, _, _ -> histories += "${device.id}.$path" }
         page.onOpen = { opened += it }
         page.onBackOffer = { backOffers += it }
@@ -328,12 +327,20 @@ class DevicesViewTest {
         row.performClick()
         assertEquals(listOf("kettle.meter.power"), histories)
 
-        // A value that can be written is changed by a tap.
+        // A value that can be written is changed by a tap, in a box where it stands. One that cannot offers no box.
+        assertNull(tagged(page, "edit-box"))
         tagged(page, "group:relay")!!.performClick()
         lay(page, 400, 3000)
         tagged(page, "row:relay.switch")!!.performClick()
-        assertEquals(listOf("kettle.relay.switch"), edits)
+        lay(page, 400, 3000)
+        val box = tagged(page, "edit-box")!!
+        assertSame("the box is in the value's own row", tagged(page, "row:relay.switch"), box.parent.parent.parent)
         assertNotNull("the other group stayed open", tagged(page, "row:meter.power"))
+        assertTrue(histories.size == 1)
+        tagged(page, "edit-cancel")!!.performClick()
+        lay(page, 400, 3000)
+        assertNull(tagged(page, "edit-box"))
+        assertTrue(writes.isEmpty())
 
         // About: what it is, and how it is doing.
         shown(page).first { it.contentDescription == "About Kettle" }.performClick()
@@ -355,7 +362,130 @@ class DevicesViewTest {
         light.performClick()
         assertEquals(Triple("kettle", "config.led", false as Any), writes.last())
         all(settings).first { it.contentDescription?.startsWith("Change Off delay, now ") == true }.performClick()
-        assertEquals("kettle.config.delay", edits.last())
+        assertNotNull(all(settings).firstOrNull { it.tag == "edit-box" })
+    }
+
+    @Test
+    fun `a value is changed in a box that waits for the node, sends once, and says what was not taken`() {
+        val devices = SampleHouse.all()
+        val page = page(devices)
+        var failure: DevicesView.Failure? = null
+        var dismissed = 0
+        fun show() = page.show(devices, loading = false, error = null, reachable = true, failures = listOfNotNull(failure))
+        page.onWrite = { device, path, wanted ->
+            writes += Triple(device.id, path, wanted)
+            pending += "${device.id}.$path"
+        }
+        page.onDismissFailure = {
+            dismissed++
+            failure = null
+            show()
+        }
+        tile(page, "kettle").performClick()
+        lay(page, 400, 3000)
+        shown(page).first { it.contentDescription == "Kettle settings" }.performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        val settings = page.sheetShown()!!.second
+        fun part(tag: String) = all(settings).firstOrNull { it.tag == tag }
+        fun box() = part("edit-box") as EditText
+        fun change() = all(settings).first { it.contentDescription?.startsWith("Change Off delay, now ") == true }
+
+        // The box opens on the value as it is, and has room to be touched.
+        change().performClick()
+        assertEquals("5", box().text.toString())
+        assertEquals("Off delay", box().contentDescription)
+        lay(settings, 400, 3000)
+        for (tag in listOf("edit-box", "edit-save", "edit-cancel")) {
+            assertTrue("$tag is ${part(tag)!!.height} high", part(tag)!!.height >= 48)
+        }
+
+        // Where the value is a number, only a number is sent.
+        box().setText("soon")
+        part("edit-save")!!.performClick()
+        assertEquals("Enter a number.", (part("edit-error") as TextView).text.toString())
+        assertTrue(writes.isEmpty())
+
+        // What is saved is sent once. Until the node answers the box cannot be typed in, and Save sends nothing more.
+        box().setText("9")
+        part("edit-save")!!.performClick()
+        assertEquals(listOf(Triple("kettle", "config.delay", 9L as Any)), writes)
+        assertNull(part("edit-error"))
+        assertFalse(box().isEnabled)
+        assertFalse(part("edit-save")!!.isEnabled)
+        part("edit-save")!!.performClick()
+        assertEquals(1, writes.size)
+
+        // The node did not take it: the box stays, with what was typed, and says so itself.
+        pending.clear()
+        failure = DevicesView.Failure("kettle", "config.delay", "Not changed", "kettle.config.delay: out of range\n\nIt still reports 5 s.")
+        show()
+        assertTrue(box().isEnabled)
+        assertEquals("9", box().text.toString())
+        assertEquals("Not changed", (part("failure-title") as TextView).text.toString())
+        assertEquals("kettle.config.delay: out of range\n\nIt still reports 5 s.", (part("failure-text") as TextView).text.toString())
+        assertNull("the box tells it, so no notice does", part("failure"))
+        assertNull(tagged(page, "failure"))
+        assertEquals("nothing was sent again", 1, writes.size)
+
+        // Cancel closes the box and puts the failure away.
+        part("edit-cancel")!!.performClick()
+        assertNull(part("edit-box"))
+        assertEquals(1, dismissed)
+        assertNull(part("failure-title"))
+
+        // A change the node takes closes the box. While the node is out of reach what is typed is kept, and is not sent.
+        change().performClick()
+        box().setText("7")
+        page.show(devices, loading = false, error = null, reachable = false)
+        assertFalse(part("edit-save")!!.isEnabled)
+        part("edit-save")!!.performClick()
+        assertEquals(1, writes.size)
+        show()
+        assertEquals("7", box().text.toString())
+        part("edit-save")!!.performClick()
+        assertEquals(Triple("kettle", "config.delay", 7L as Any), writes.last())
+        assertNotNull(part("edit-box"))
+        pending.clear()
+        show()
+        assertNull(part("edit-box"))
+        assertEquals(2, writes.size)
+
+        // A switch that was not taken is told in a notice on the sheet and on the device's page, until it is put away.
+        failure = DevicesView.Failure("kettle", "relay.switch", "Not confirmed", "kettle.relay.switch: request timed out")
+        show()
+        lay(page, 400, 3000)
+        assertNotNull(part("failure"))
+        val notice = tagged(page, "failure") as ViewGroup
+        assertEquals(listOf("Not confirmed", "kettle.relay.switch: request timed out"), texts(notice))
+        assertEquals(View.ACCESSIBILITY_LIVE_REGION_ASSERTIVE, notice.accessibilityLiveRegion)
+        val dismiss = all(notice).first { it.tag == "failure-dismiss" }
+        assertEquals("Dismiss", dismiss.contentDescription)
+        assertTrue(dismiss.width >= 48 && dismiss.height >= 48)
+        dismiss.performClick()
+        lay(page, 400, 3000)
+        assertEquals(2, dismissed)
+        assertNull(tagged(page, "failure"))
+        assertNull(part("failure"))
+    }
+
+    @Test
+    fun `a switch on a tile that was not taken is told above the list`() {
+        val devices = SampleHouse.all()
+        val page = page(devices)
+        page.show(
+            devices, loading = false, error = null, reachable = true,
+            failures = listOf(DevicesView.Failure("kettle", "relay.switch", "Not changed", "kettle.relay.switch: locked\n\nIt still reports on.")),
+        )
+        lay(page, 400, 3000)
+        val notice = tagged(page, "failure") as ViewGroup
+        assertEquals(listOf("Not changed", "kettle.relay.switch: locked\n\nIt still reports on."), texts(notice))
+        assertTrue("it has room above the tiles", notice.height > 0 && notice.bottom <= (tile(page, "kettle").parent.parent as View).top + notice.height * 20)
+
+        // With the device open on a phone the list is covered, so the notice goes with the device.
+        tile(page, "kettle").performClick()
+        lay(page, 400, 3000)
+        assertNotNull(tagged(page, "device-name"))
+        assertEquals(1, shown(page).count { it.tag == "failure" })
     }
 
     @Test

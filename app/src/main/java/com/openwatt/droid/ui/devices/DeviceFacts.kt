@@ -166,4 +166,19 @@ object DeviceFacts {
         val ms = if (number < 10_000_000_000.0) number * 1000 else number
         return DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(ms.toLong()))
     }
+
+    /**
+     * What was typed, as the value to send. Where the element holds a number
+     * only a number will do, and anything else gives null. Elsewhere yes and
+     * no may be typed as words, a number stays a number, and the rest is text.
+     */
+    fun typed(text: String, now: Any?): Any? {
+        val trimmed = text.trim()
+        if (now is Number) return trimmed.toLongOrNull() ?: trimmed.toDoubleOrNull()?.takeIf { it.isFinite() }
+        return when (trimmed.lowercase()) {
+            "true", "on" -> true
+            "false", "off" -> false
+            else -> text.toLongOrNull() ?: text.toDoubleOrNull() ?: text
+        }
+    }
 }
