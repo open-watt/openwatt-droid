@@ -1,0 +1,29 @@
+name Volt
+light
+background #eeeee8
+surface #ffffff
+text #0b0b0b
+muted #63635c
+line #e5e5de
+accent #0b0b0b
+on-accent #d2ff3a
+on #d2ff3a
+warning #9f350b
+solar #b98300
+battery #0b0b0b
+grid #3e5cc0
+heat #e8663f
+dark
+background #090909
+surface #171717
+text #f3f3ee
+muted #8f8f87
+line #272727
+accent #d2ff3a
+on-accent #0b0b0b
+on #d2ff3a
+warning #ff9a6e
+solar #f2b527
+battery #d2ff3a
+grid #8ea6ff
+heat #ff7a45

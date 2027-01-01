@@ -1,0 +1,17 @@
+name Terminal
+font mono
+numbers bold
+label caps
+text 12
+radius 2
+control-radius 2
+border 1
+gap 8
+margin 12
+card box
+tabs underline
+toggle square
+slider blocks
+segments boxed
+chips outline
+selected outline

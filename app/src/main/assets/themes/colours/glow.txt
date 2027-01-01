@@ -1,0 +1,33 @@
+name Glow
+light
+background #f1f3fa
+wash #dde5ff #f1f3fa #d6f4ec
+surface #ffffff
+text #121834
+muted #5a648c
+line #e4e8f4
+accent #415ad0
+accent-to #0d7f6c
+on-accent #ffffff
+on #f0b429
+warning #893b22
+solar #d99a00
+battery #1baf7a
+grid #4a6fe3
+heat #e8663f
+dark
+background #090c18
+wash #243270 #090c18 #0f3d47
+surface #ffffff0e
+text #eff2ff
+muted #a4afd0
+line #ffffff1a
+accent #8fabff
+accent-to #48e0c4
+on-accent #06102a
+on #ffc24a
+warning #f9c4b2
+solar #f5b53c
+battery #3fdda2
+grid #7c9cff
+heat #ff8a66

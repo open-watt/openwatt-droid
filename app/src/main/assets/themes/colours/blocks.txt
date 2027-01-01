@@ -1,0 +1,29 @@
+name Blocks
+light
+background #ffffff
+surface #efefec
+text #111111
+muted #5a5a55
+line #dededa
+accent #111111
+on-accent #ffffff
+on #ffc21f
+warning #99380d
+solar #d99a00
+battery #2fb886
+grid #4a6fe3
+heat #ff8a65
+dark
+background #000000
+surface #191919
+text #f5f5f2
+muted #a3a39d
+line #2b2b2b
+accent #f5f5f2
+on-accent #000000
+on #d9a406
+warning #ff9a6e
+solar #c98a00
+battery #5fbf8f
+grid #6a8cf5
+heat #d9694a

@@ -1,0 +1,29 @@
+name Tactile
+light
+background #e3e6eb
+surface #eef0f4
+text #2a2f39
+muted #566070
+line #c3cad5
+accent #2a60cd
+on-accent #ffffff
+on #ff9f1c
+warning #8c3f22
+solar #d99a00
+battery #1baf7a
+grid #4a6fe3
+heat #e8663f
+dark
+background #25282d
+surface #30343b
+text #e7eaf0
+muted #99a2b1
+line #41464f
+accent #6b9dfd
+on-accent #0d1730
+on #ffab2e
+warning #ffab85
+solar #c98a00
+battery #12a37a
+grid #6a8cf5
+heat #e8663f

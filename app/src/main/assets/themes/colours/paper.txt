@@ -1,0 +1,29 @@
+name Paper
+light
+background #f7f3ea
+surface #f7f3ea
+text #1c1a16
+muted #6a6458
+line #bab3a2
+accent #b3311d
+on-accent #ffffff
+on #1c1a16
+warning #9c2a18
+solar #b98300
+battery #1c1a16
+grid #3e5cc0
+heat #b3311d
+dark
+background #151310
+surface #151310
+text #ece6d8
+muted #a29b8c
+line #5b564c
+accent #e8705a
+on-accent #151310
+on #ece6d8
+warning #f0907c
+solar #d9a43a
+battery #ece6d8
+grid #8aa2ea
+heat #e8705a

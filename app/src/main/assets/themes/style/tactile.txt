@@ -1,0 +1,15 @@
+name Tactile
+font plain
+numbers bold
+radius 16
+control-radius 11
+border 0
+gap 16
+margin 14
+card raised
+tabs pill
+toggle pill
+slider line
+segments inset
+chips pill
+selected pressed

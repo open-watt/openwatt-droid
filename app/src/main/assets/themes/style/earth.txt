@@ -1,0 +1,16 @@
+name Earth
+font humanist
+numbers bold
+text 14.5
+radius 14
+control-radius 999
+border 1
+gap 12
+margin 14
+card box
+tabs filled
+toggle pill
+slider line
+segments filled
+chips pill
+selected tint
