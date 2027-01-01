@@ -410,6 +410,79 @@ class Skin(private val context: Context, val theme: Theme) {
         focusRing(view, radius)
     }
 
+    /** The bed a segmented choice lies in: `.seg`. */
+    fun segments(view: View) {
+        val radius = px(theme.controlRadius)
+        val (offset, _) = raise(large = false)
+        when {
+            theme.choice("segments") == "boxed" -> {
+                view.background = FaceDrawable(stroke = theme.base.ink3, strokeWidth = px(1f))
+                view.setPadding(0, 0, 0, 0)
+            }
+            raised -> {
+                view.background = FaceDrawable(
+                    fill = theme.surface, radius = radius, sunk = true,
+                    raiseHigh = theme.raisedHigh, raiseLow = theme.raisedLow, raiseOffset = offset,
+                )
+                view.setPadding(pxInt(3f), pxInt(3f), pxInt(3f), pxInt(3f))
+            }
+            else -> {
+                view.background = FaceDrawable(fill = theme.base.track, radius = radius)
+                view.setPadding(pxInt(3f), pxInt(3f), pxInt(3f), pxInt(3f))
+            }
+        }
+    }
+
+    /** One choice of a segmented choice, [chosen] or not. */
+    fun segment(view: TextView, chosen: Boolean) {
+        buttonText(view, 0.93f, 500)
+        val shape = theme.choice("segments")
+        val radius = if (shape == "boxed") 0f else maxOf(px(theme.controlRadius) - px(2f), 0f)
+        val (offset, blur) = raise(large = false)
+        view.elevation = 0f
+        view.setTextColor(if (chosen) theme.text else theme.muted)
+        view.background = when {
+            !chosen -> null
+            shape == "boxed" -> {
+                view.setTextColor(theme.background)
+                FaceDrawable(fill = theme.text)
+            }
+            shape == "filled" -> {
+                view.setTextColor(theme.onAccent)
+                FaceDrawable(fill = theme.accent, radius = radius)
+            }
+            raised -> FaceDrawable(
+                fill = theme.surface, radius = radius,
+                raiseHigh = theme.raisedHigh, raiseLow = theme.raisedLow, raiseOffset = offset, raiseBlur = blur,
+            )
+            else -> {
+                view.elevation = px(1f)
+                FaceDrawable(fill = theme.surface, radius = radius)
+            }
+        }
+        view.setPadding(pxInt(8f), pxInt(6f), pxInt(8f), pxInt(6f))
+        focusRing(view, radius)
+    }
+
+    /** A see-through colour laid on the page, as a solid colour. */
+    fun solid(colour: Int): Int {
+        val a = (colour ushr 24) / 255f
+        fun channel(shift: Int) =
+            Math.round(((colour ushr shift) and 0xff) * a + ((theme.background ushr shift) and 0xff) * (1 - a))
+        return (0xff shl 24) or (channel(16) shl 16) or (channel(8) shl 8) or channel(0)
+    }
+
+    /**
+     * The face of a sheet that slides up from the bottom, drawn on its [content]:
+     * the surface made solid, so what is under the sheet does not show through,
+     * with the top corners rounded. The library draws a face of its own behind
+     * the content, which is let through.
+     */
+    fun sheet(content: View) {
+        content.background = SheetFace(solid(theme.surface), px(theme.radius))
+        (content.parent as? View)?.backgroundTintList = android.content.res.ColorStateList.valueOf(0)
+    }
+
     /** The bar or strip the navigation sits on: a little see-through over the page, with a line on its inner edge. */
     fun navBar(view: View) {
         view.setBackgroundColor(if (ruled || raised) 0 else Theme.alpha(theme.surface, 0.92f))
@@ -420,6 +493,28 @@ class Skin(private val context: Context, val theme: Theme) {
 }
 
 /** The colour file's page gradient: from the top left to the bottom right, a little steeper than the diagonal. */
+/** A box with only its top corners rounded. */
+private class SheetFace(private val fill: Int, private val radius: Float) : Drawable() {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val box = android.graphics.RectF()
+
+    override fun draw(canvas: Canvas) {
+        val save = canvas.save()
+        canvas.clipRect(bounds)
+        // The bottom corners are drawn below the edge, where they are cut off.
+        box.set(bounds.left.toFloat(), bounds.top.toFloat(), bounds.right.toFloat(), bounds.bottom + radius)
+        paint.color = fill
+        canvas.drawRoundRect(box, radius, radius, paint)
+        canvas.restoreToCount(save)
+    }
+
+    override fun setAlpha(alpha: Int) {}
+    override fun setColorFilter(colorFilter: ColorFilter?) {}
+
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+}
+
 private class WashDrawable(private val colours: List<Int>) : Drawable() {
     private val paint = Paint()
 

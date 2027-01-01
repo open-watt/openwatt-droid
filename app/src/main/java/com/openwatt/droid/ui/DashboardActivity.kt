@@ -3,22 +3,26 @@ package com.openwatt.droid.ui
 import android.app.AlertDialog
 import android.content.Intent
 import android.os.Bundle
-import android.view.LayoutInflater
-import android.view.Menu
 import android.view.MenuItem
+import android.view.View
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.appcompat.widget.PopupMenu
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import com.openwatt.droid.R
 import com.openwatt.droid.databinding.ActivityDashboardBinding
-import com.openwatt.droid.databinding.ToolbarTitleWithStatusBinding
 import com.openwatt.droid.model.Server
 import com.openwatt.droid.network.CliClient
 import com.openwatt.droid.repository.ServerRepository
+import com.openwatt.droid.theme.Skin
+import com.openwatt.droid.theme.ThemeStore
+import com.openwatt.droid.ui.frame.AppFrame
+import com.openwatt.droid.ui.frame.AppearanceSheet
 import com.openwatt.droid.ui.fragments.ConfigBrowserFragment
 import com.openwatt.droid.ui.fragments.DevicesFragment
 import com.openwatt.droid.ui.fragments.EnergyFragment
@@ -29,19 +33,26 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+/**
+ * The app's frame round its four pages: Home, Devices, Energy and Config.
+ * The frame and how it looks follow the web client's redesign.
+ */
 class DashboardActivity : AppCompatActivity() {
     private lateinit var binding: ActivityDashboardBinding
-    private lateinit var toolbarTitleBinding: ToolbarTitleWithStatusBinding
     private val viewModel: DashboardViewModel by viewModels()
     private var currentServerId: String? = null
+    private var currentTab = TAB_HOME
+    internal var appearance: AppearanceSheet? = null
+        private set
+    private var stopThemeWatch: (() -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // The pages not yet redrawn take light or dark from here, so they agree with the frame.
+        applyNightMode()
         super.onCreate(savedInstanceState)
 
         binding = ActivityDashboardBinding.inflate(layoutInflater)
         setContentView(binding.root)
-
-        setSupportActionBar(binding.toolbar)
 
         currentServerId = intent.getStringExtra(EXTRA_SERVER_ID)
         if (currentServerId == null) {
@@ -50,50 +61,92 @@ class DashboardActivity : AppCompatActivity() {
             return
         }
 
-        setupCustomToolbarTitle()
+        currentTab = savedInstanceState?.getString(STATE_TAB) ?: TAB_HOME
+        setupFrame()
         viewModel.initialize(currentServerId!!)
         observeViewModel()
-        setupBottomNavigation()
 
-        // Load HomeFragment by default
         if (savedInstanceState == null) {
-            loadFragment(HomeFragment.newInstance(currentServerId!!))
+            loadFragment(fragmentFor(currentTab))
+        } else if (savedInstanceState.getBoolean(STATE_APPEARANCE)) {
+            showAppearance(savedInstanceState.getString(STATE_APPEARANCE_FOCUS))
         }
     }
 
-    private fun setupCustomToolbarTitle() {
-        toolbarTitleBinding = ToolbarTitleWithStatusBinding.inflate(layoutInflater)
-        binding.toolbar.addView(toolbarTitleBinding.root)
-        supportActionBar?.setDisplayShowTitleEnabled(false)
-        supportActionBar?.setDisplayHomeAsUpEnabled(false)
-        supportActionBar?.setDisplayShowHomeEnabled(false)
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_TAB, currentTab)
+        outState.putBoolean(STATE_APPEARANCE, appearance?.isShowing == true)
+        outState.putString(STATE_APPEARANCE_FOCUS, appearance?.focused())
+    }
 
-        toolbarTitleBinding.root.setOnClickListener {
-            showServerPicker()
+    override fun onDestroy() {
+        stopThemeWatch?.invoke()
+        appearance?.dismiss()
+        super.onDestroy()
+    }
+
+    private fun applyNightMode() {
+        AppCompatDelegate.setDefaultNightMode(
+            when (ThemeStore.choice(this).mode) {
+                "light" -> AppCompatDelegate.MODE_NIGHT_NO
+                "dark" -> AppCompatDelegate.MODE_NIGHT_YES
+                else -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
+            },
+        )
+    }
+
+    private fun setupFrame() {
+        val frame = binding.frame
+        frame.setDestinations(DESTINATIONS)
+        frame.setCurrent(currentTab)
+        frame.onDestination = { id -> openTab(id) }
+        frame.onNode = { showServerPicker() }
+        frame.onAppearance = { showAppearance() }
+        frame.onMore = { anchor -> showMore(anchor) }
+        frame.onBack = { onBackPressedDispatcher.onBackPressed() }
+        dressFrame()
+        stopThemeWatch = ThemeStore.onChange {
+            // A change of light or dark draws the whole activity again; any other change only the frame and its page.
+            applyNightMode()
+            dressFrame()
+            reloadCurrentTab()
+        }
+    }
+
+    /** Draw the frame, and the system's own bars above and below it, with the chosen theme. */
+    private fun dressFrame() {
+        val theme = ThemeStore.theme(this)
+        binding.frame.dress(Skin(this, theme))
+        val edge = theme.wash?.first() ?: theme.background
+        window.statusBarColor = edge
+        window.navigationBarColor = theme.wash?.last() ?: theme.background
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !theme.dark
+            isAppearanceLightNavigationBars = !theme.dark
+        }
+    }
+
+    private fun showAppearance(focus: String? = null) {
+        appearance?.dismiss()
+        appearance = AppearanceSheet(this).also { it.show(focus) }
+    }
+
+    private fun showMore(anchor: View) {
+        PopupMenu(this, anchor).apply {
+            menuInflater.inflate(R.menu.dashboard_menu, menu)
+            setOnMenuItemClickListener { onOptionsItemSelected(it) }
+            show()
         }
     }
 
     private fun observeViewModel() {
         viewModel.serverName.observe(this) { name ->
-            toolbarTitleBinding.serverNameText.text = name
+            binding.frame.setNode(name, if (viewModel.isOnline.value == true) "online" else "offline")
         }
 
         viewModel.isOnline.observe(this) { isOnline ->
-            val color = if (isOnline) {
-                ContextCompat.getColor(this, android.R.color.holo_green_dark)
-            } else {
-                ContextCompat.getColor(this, android.R.color.holo_red_dark)
-            }
-            toolbarTitleBinding.statusIndicator.setTextColor(color)
-        }
-
-        viewModel.allServers.observe(this) { servers ->
-            // Show dropdown arrow only if there are multiple servers
-            if (servers.size > 1) {
-                toolbarTitleBinding.dropdownArrow.visibility = android.view.View.VISIBLE
-            } else {
-                toolbarTitleBinding.dropdownArrow.visibility = android.view.View.GONE
-            }
+            binding.frame.setNode(viewModel.serverName.value, if (isOnline) "online" else "offline")
         }
     }
 
@@ -203,33 +256,20 @@ class DashboardActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun setupBottomNavigation() {
-        binding.bottomNavigation.setOnItemSelectedListener { item ->
-            when (item.itemId) {
-                R.id.nav_home -> {
-                    supportFragmentManager.popBackStack(null, androidx.fragment.app.FragmentManager.POP_BACK_STACK_INCLUSIVE)
-                    loadFragment(HomeFragment.newInstance(currentServerId!!))
-                    true
-                }
-                R.id.nav_energy -> {
-                    supportFragmentManager.popBackStack(null, androidx.fragment.app.FragmentManager.POP_BACK_STACK_INCLUSIVE)
-                    loadFragment(EnergyFragment.newInstance(currentServerId!!))
-                    true
-                }
-                R.id.nav_devices -> {
-                    supportFragmentManager.popBackStack(null, androidx.fragment.app.FragmentManager.POP_BACK_STACK_INCLUSIVE)
-                    loadFragment(DevicesFragment.newInstance(currentServerId!!))
-                    true
-                }
-                R.id.nav_config -> {
-                    // Clear back stack when switching to config tab
-                    supportFragmentManager.popBackStack(null, androidx.fragment.app.FragmentManager.POP_BACK_STACK_INCLUSIVE)
-                    loadFragment(ConfigBrowserFragment.newInstance(currentServerId!!))
-                    true
-                }
-                else -> false
-            }
-        }
+    private fun fragmentFor(tab: String): Fragment = when (tab) {
+        TAB_DEVICES -> DevicesFragment.newInstance(currentServerId!!)
+        TAB_ENERGY -> EnergyFragment.newInstance(currentServerId!!)
+        TAB_CONFIG -> ConfigBrowserFragment.newInstance(currentServerId!!)
+        else -> HomeFragment.newInstance(currentServerId!!)
+    }
+
+    /** Go to one of the four pages, leaving whatever the last one had opened. */
+    private fun openTab(tab: String) {
+        currentTab = tab
+        binding.frame.setCurrent(tab)
+        binding.frame.setBack(null)
+        supportFragmentManager.popBackStack(null, androidx.fragment.app.FragmentManager.POP_BACK_STACK_INCLUSIVE)
+        loadFragment(fragmentFor(tab))
     }
 
     private fun loadFragment(fragment: Fragment) {
@@ -239,19 +279,8 @@ class DashboardActivity : AppCompatActivity() {
     }
 
     private fun reloadCurrentTab() {
-        supportFragmentManager.popBackStack(null, androidx.fragment.app.FragmentManager.POP_BACK_STACK_INCLUSIVE)
-        val fragment = when (binding.bottomNavigation.selectedItemId) {
-            R.id.nav_energy -> EnergyFragment.newInstance(currentServerId!!)
-            R.id.nav_devices -> DevicesFragment.newInstance(currentServerId!!)
-            R.id.nav_config -> ConfigBrowserFragment.newInstance(currentServerId!!)
-            else -> HomeFragment.newInstance(currentServerId!!)
-        }
-        loadFragment(fragment)
-    }
-
-    override fun onCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.dashboard_menu, menu)
-        return true
+        if (supportFragmentManager.isStateSaved) return
+        openTab(currentTab)
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
@@ -348,5 +377,21 @@ class DashboardActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_SERVER_ID = "server_id"
+        private const val STATE_TAB = "tab"
+        private const val STATE_APPEARANCE = "appearance"
+        private const val STATE_APPEARANCE_FOCUS = "appearance.focus"
+
+        const val TAB_HOME = "home"
+        const val TAB_DEVICES = "devices"
+        const val TAB_ENERGY = "energy"
+        const val TAB_CONFIG = "config"
+
+        /** The four pages, in the web client's order. */
+        val DESTINATIONS = listOf(
+            AppFrame.Destination(TAB_HOME, "Home", "home"),
+            AppFrame.Destination(TAB_DEVICES, "Devices", "devices"),
+            AppFrame.Destination(TAB_ENERGY, "Energy", "energy"),
+            AppFrame.Destination(TAB_CONFIG, "Config", "config"),
+        )
     }
 }
