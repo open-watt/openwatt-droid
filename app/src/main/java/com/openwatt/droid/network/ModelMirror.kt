@@ -494,15 +494,24 @@ class ModelMirror internal constructor(private val sync: SyncClient) {
     }
 
     private fun scheduleChange() {
-        if (changeJob?.isActive == true) return
-        changeJob = sync.ioScope.launch {
-            delay(CHANGE_INTERVAL_MS)
-            val snapshot: Set<Node>
-            synchronized(lock) {
-                snapshot = dirty
-                dirty = mutableSetOf()
+        synchronized(lock) {
+            if (changeJob?.isActive == true) return
+            changeJob = sync.ioScope.launch {
+                delay(CHANGE_INTERVAL_MS)
+                val snapshot: Set<Node>
+                synchronized(lock) {
+                    snapshot = dirty
+                    dirty = mutableSetOf()
+                }
+                listeners.forEach { it.onChange(snapshot) }
+                // A node touched while the listeners ran found this job still
+                // active and started none, so it is told in a further event.
+                val more = synchronized(lock) {
+                    changeJob = null
+                    dirty.isNotEmpty()
+                }
+                if (more) scheduleChange()
             }
-            listeners.forEach { it.onChange(snapshot) }
         }
     }
 
